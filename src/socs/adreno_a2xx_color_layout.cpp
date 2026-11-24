@@ -6,6 +6,7 @@ namespace cerfcore {
 namespace {
 
 constexpr uint32_t kFormat4444      = 0u;
+constexpr uint32_t kFormat88        = 4u;
 constexpr uint32_t kFormat8888      = 5u;
 constexpr uint32_t kSwapReversed    = 3u;
 constexpr float    kByteMaximum     = 255.0f;
@@ -14,12 +15,14 @@ constexpr float    kByteMaximum     = 255.0f;
 
 AdrenoA2xxColorLayout::AdrenoA2xxColorLayout(uint32_t format, uint32_t swap)
     : bytes_(format == kFormat8888 ? 4u : 2u),
-      packed_channels_(format == kFormat4444 ? 4u : 3u),
-      shifts_(format == kFormat4444 ? (swap == kSwapReversed ? std::array<uint32_t, 4>{12, 8, 4, 0}
-                                                              : std::array<uint32_t, 4>{0, 4, 8, 12})
-                                    : std::array<uint32_t, 4>{0, 5, 11, 0}),
-      maxima_(format == kFormat4444 ? std::array<uint32_t, 4>{15, 15, 15, 15}
-                                    : std::array<uint32_t, 4>{31, 63, 31, 0}) {}
+      packed_channels_(format == kFormat4444 ? 4u : (format == kFormat88 ? 2u : 3u)),
+      shifts_(format == kFormat88   ? std::array<uint32_t, 4>{0, 8, 0, 0}
+              : format == kFormat4444 ? (swap == kSwapReversed ? std::array<uint32_t, 4>{12, 8, 4, 0}
+                                                               : std::array<uint32_t, 4>{0, 4, 8, 12})
+                                      : std::array<uint32_t, 4>{0, 5, 11, 0}),
+      maxima_(format == kFormat88   ? std::array<uint32_t, 4>{255, 255, 0, 0}
+              : format == kFormat4444 ? std::array<uint32_t, 4>{15, 15, 15, 15}
+                                      : std::array<uint32_t, 4>{31, 63, 31, 0}) {}
 
 uint32_t AdrenoA2xxColorLayout::Bytes() const { return bytes_; }
 

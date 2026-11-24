@@ -56,7 +56,8 @@ void AdrenoA2xxPixelStage::RestoreState(StateReader& reader) {
     reader.ReadBytes("gmem_tiles", gmem_.data(), gmem_.size());
     if (gmem_binding_ != 0xFFFFFFFFu &&
         ((gmem_binding_ & 0xFF0u) != 0u || (gmem_binding_ & 0xFFFFF000u) >= gmem_.size() ||
-         ((gmem_binding_ & 15u) != 0u && (gmem_binding_ & 15u) != 2u && (gmem_binding_ & 15u) != 5u)))
+         ((gmem_binding_ & 15u) != 0u && (gmem_binding_ & 15u) != 2u && (gmem_binding_ & 15u) != 4u &&
+          (gmem_binding_ & 15u) != 5u)))
         reader.Reject("GPU raster GMEM binding 0x%08X", gmem_binding_);
 }
 

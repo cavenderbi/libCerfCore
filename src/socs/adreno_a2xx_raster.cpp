@@ -156,7 +156,7 @@ void AdrenoA2xxRaster::SetupTriangle(const AdrenoA2xxTriangle& vertices, const A
     const uint32_t surface = reg(0x2000);
     const uint32_t format = info & 15u;
     if ((surface & ~0x3FFFu) != 0 || (surface & 0x3FFFu) == 0) fail("surface/MSAA",surface);
-    if (format != 0u && format != 2u && format != 5u) fail("color format",format);
+    if (format != 0u && format != 2u && format != 4u && format != 5u) fail("color format",format);
     const uint32_t swap = (info >> 9) & 3u;
     if ((info & 0x180u) != 0 || (swap > 1u && !(format == 0u && swap == 3u))) fail("endian/swap",info);
     const AdrenoA2xxColorLayout source_layout{format, swap};
