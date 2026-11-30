@@ -171,7 +171,7 @@ uint32_t Msm8255OncrpcCodec::ConsumeXdrString(const uint8_t* body, uint32_t size
             text->push_back(static_cast<char>(byte));
         }
     }
-    return off + 4u + ((len + 3u) & ~3u);
+    return off + 4u + 4u * XdrOpaqueWords(len);
 }
 
 uint32_t Msm8255OncrpcCodec::BodyWord(const uint8_t* body, uint32_t body_bytes,

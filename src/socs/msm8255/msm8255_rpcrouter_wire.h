@@ -90,4 +90,8 @@ inline constexpr uint32_t kReplyResultsOff    = 24u;
 
 constexpr uint32_t Be32(uint32_t v) { return cerf::ByteSwap32(v); }
 
+constexpr uint32_t XdrOpaqueWords(uint32_t bytes) {
+    return bytes / 4u + (bytes % 4u != 0u ? 1u : 0u);
+}
+
 }

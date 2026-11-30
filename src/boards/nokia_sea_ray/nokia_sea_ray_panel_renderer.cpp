@@ -11,6 +11,8 @@
 #include "nokia_sea_ray_family_id.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstring>
 #include <optional>
 
 namespace cerfcore {
@@ -47,9 +49,23 @@ public:
                                .width  = Width(s),
                                .height = Height(s)};
         PanelScanout{s.format}.Blit(src, dib, host_w, host_h);
+        if (s.partial) BlankOutsideWindow(s, dib, host_w, std::min(host_h, src.height));
     }
 
 private:
+    static bool LineShown(const Msm8255MddiSurface& s, uint32_t line) {
+        if (s.first_line <= s.last_line) return line >= s.first_line && line <= s.last_line;
+        return line >= s.first_line || line <= s.last_line;
+    }
+
+    static void BlankOutsideWindow(const Msm8255MddiSurface& s, uint32_t* dib, uint32_t host_w,
+                                   uint32_t rows) {
+        for (uint32_t row = 0; row < rows; ++row) {
+            if (LineShown(s, row + 1u)) continue;
+            std::memset(dib + static_cast<size_t>(row) * host_w, 0, size_t{host_w} * 4u);
+        }
+    }
+
     uint32_t Width(const Msm8255MddiSurface& s) const {
         return clamp_ ? std::min(s.width, clamp_->width) : s.width;
     }

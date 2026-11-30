@@ -1,6 +1,6 @@
-#include "msm8255_modem_callbacks.h"
+#include "msm8255_cm_calls.h"
+#include "msm8255_cm_clients.h"
 #include "msm8255_oncrpc_codec.h"
-#include "msm8255_rpc_client_table.h"
 #include "msm8255_rpc_server.h"
 #include "msm8255_rpc_server_registry.h"
 #include "msm8255_rpcrouter_wire.h"
@@ -13,10 +13,8 @@
 #include <cerfcore/socs/guest_cpu_reset.h>
 #include <cerfcore/state/state_stream.h>
 
-#include <algorithm>
 #include <cstdint>
 #include <iterator>
-#include <string>
 #include <vector>
 
 namespace cerfcore {
@@ -26,10 +24,9 @@ namespace {
 constexpr uint32_t kCmProg        = 0x30000000u;
 constexpr uint32_t kCmVers        = 0x002D0001u;
 constexpr uint32_t kCmCid         = 7u;
-constexpr uint32_t kCmCbProg      = 0x31000000u;
-constexpr uint32_t kCmCbVers      = 0x002D0002u;
-constexpr uint32_t kCmCbClientCid = 15u;
 
+constexpr uint32_t kProcOprtMode     = 30u;
+constexpr uint32_t kProcSysSelPref   = 31u;
 constexpr uint32_t kProcPhInfoGet    = 36u;
 constexpr uint32_t kProcSetDeltaFilters = 39u;
 constexpr uint32_t kProcSsInfoGet    = 61u;
@@ -42,42 +39,28 @@ constexpr uint32_t kProcInbandReg    = 107u;
 constexpr uint32_t kProcSupsReg      = 115u;
 constexpr uint32_t kProcClientAct    = 120u;
 constexpr uint32_t kProcClientDeact  = 121u;
+constexpr uint32_t kProcCallOrig     = 2u;
+constexpr uint32_t kProcNumFill      = 142u;
 constexpr uint32_t kProcStatsSetMask = 171u;
 constexpr uint32_t kProcStatsReg     = 172u;
 
 constexpr uint32_t kStatsModuleGsm   = 1u;
 constexpr uint32_t kStatsModuleUmts  = 2u;
-constexpr uint32_t kStatsModuleCount = 2u;
-constexpr uint32_t kDeltaFilterCount = 5u;
 
-constexpr uint32_t kCbProcCmd     = 2u;
 constexpr uint32_t kCbProcPhEvent = 17u;
 constexpr uint32_t kCbProcSsEvent = 20u;
 
-constexpr uint32_t kClientOk        = 0u;
-constexpr uint32_t kResidentClient  = 0u;
-constexpr uint32_t kRegTypeReg      = 0u;
-constexpr uint32_t kRegTypeDereg    = 1u;
-constexpr uint32_t kPhEventInfo     = 12u;
-constexpr uint32_t kSsEventInfo     = 2u;
-constexpr uint32_t kCmdNoErr        = 0u;
+constexpr uint32_t kClientOk          = 0u;
+constexpr uint32_t kPhEventOprtMode   = 0u;
+constexpr uint32_t kPhEventSysSelPref = 2u;
+constexpr uint32_t kPhEventInfo       = 12u;
+constexpr uint32_t kSsEventInfo       = 2u;
+constexpr uint32_t kOprtModeCmd       = 0u;
+constexpr uint32_t kSysSelPrefCmd     = 0u;
 constexpr uint32_t kPhInfoCmd       = 0u;
 constexpr uint32_t kSsInfoCmd       = 0u;
 constexpr uint32_t kStatsSetMaskCmd = 0u;
 constexpr uint32_t kDeltaFiltersCmd = 0u;
-
-enum CmEventClass : uint32_t {
-    kEventsPh,
-    kEventsCall,
-    kEventsSs,
-    kEventsInband,
-    kEventsSups,
-    kEventsStats,
-    kEventClassCount
-};
-
-constexpr uint32_t kEventWords  = 2u;
-constexpr uint32_t kEventsStored = kEventWords * 64u;
 
 constexpr uint32_t kPhInfoWords          = 189u;
 constexpr uint32_t kPhInfoOprtModeWord   = 1u;
@@ -85,39 +68,29 @@ constexpr uint32_t kPhInfoModePrefWord   = 5u;
 constexpr uint32_t kPhInfoNetSelWord     = 18u;
 constexpr uint32_t kPhInfoPlmnWord       = 19u;
 constexpr uint32_t kPhInfoModeCapWord    = 179u;
+constexpr uint32_t kOprtModeOffline      = 2u;
+constexpr uint32_t kOprtModeOnline       = 5u;
 constexpr uint32_t kOprtModeLpm          = 6u;
+constexpr uint32_t kOprtModePseudoOnline = 10u;
 constexpr uint32_t kModePrefAutomatic    = 2u;
+constexpr uint32_t kModePrefGsmOnly      = 13u;
+constexpr uint32_t kModePrefWcdmaOnly    = 14u;
+constexpr uint32_t kModePrefNoChange     = 16u;
+constexpr uint32_t kModePrefGsmWcdmaOnly = 19u;
 constexpr uint32_t kNetSelAutomatic      = 0u;
+constexpr uint32_t kNetSelNoChange       = 3u;
 constexpr uint32_t kPlmnNone             = 0u;
 constexpr uint32_t kModeCapGsmWcdma      = 0x28u;
 
 constexpr uint32_t kSsInfoWords = 233u;
 
-struct CmClient {
-    uint64_t           events[kEventClassCount * kEventWords] = {};
-    uint64_t           stats_masks[kStatsModuleCount]        = {};
-    uint32_t           id                                    = 0u;
-    uint32_t           active                                = 0u;
-    uint32_t           event_cb[kEventClassCount]            = {};
-    uint32_t           error_cb[kEventClassCount]            = {};
-    uint32_t           delta_filters[kDeltaFilterCount]      = {};
-    uint32_t           self_pid                              = 0u;
-    Msm8255RpcEndpoint dest;
-
-    template <typename F>
-    static constexpr void Visit(CmClient& c, F& field) {
-        field("cm_client_id", c.id);
-        field("cm_client_active", c.active);
-        field("cm_client_events", c.events);
-        field("cm_client_event_cb", c.event_cb);
-        field("cm_client_error_cb", c.error_cb);
-        field("cm_client_stats_masks", c.stats_masks);
-        field("cm_client_delta_filters", c.delta_filters);
-        field("cm_client_self_pid", c.self_pid);
-        field("cm_client_dest_pid", c.dest.pid);
-        field("cm_client_dest_cid", c.dest.cid);
-    }
-};
+constexpr uint32_t kSysSelModeWord     = 3u;
+constexpr uint32_t kSysSelFirstFixed   = 4u;
+constexpr uint32_t kSysSelNetSelWord   = 13u;
+constexpr uint32_t kSysSelPlmnFlagWord = 14u;
+constexpr uint32_t kSysSelWlanFlagWord = 15u;
+constexpr uint32_t kSysSelWords        = 16u;
+constexpr uint32_t kSysSelGwFixed[] = {0u, 0u, 3u, 0u, 0x40000000u, 0x4000u, 0x100u, 2u, 4u};
 
 class Msm8255CmRemoteServer : public Msm8255RpcServer {
 public:
@@ -130,8 +103,10 @@ public:
 
     void OnReady() override {
         emu_.Get<Msm8255RpcServerRegistry>().Register(this);
-        ResetClients();
-        emu_.Get<GuestCpuReset>().RegisterResetListener([this](ResetLineKind) { ResetClients(); });
+        ResetPhoneState();
+        emu_.Get<GuestCpuReset>().RegisterResetListener([this](ResetLineKind) {
+            ResetPhoneState();
+        });
     }
 
     uint32_t ServerProg() const override { return kCmProg; }
@@ -139,15 +114,11 @@ public:
     uint32_t ServerCid() const override { return kCmCid; }
 
     void ReleaseClient(const Msm8255RpcEndpoint& client) override {
-        for (CmClient& c : clients_.Clients()) {
-            if (c.dest != client) continue;
-            std::fill(std::begin(c.event_cb), std::end(c.event_cb), kRpcNoCallback);
-            std::fill(std::begin(c.error_cb), std::end(c.error_cb), kRpcNoCallback);
-        }
+        emu_.Get<Msm8255CmClients>().ReleaseEndpoint(client);
     }
 
     bool CallbackClientCid(uint32_t& cid) const override {
-        cid = kCmCbClientCid;
+        cid = kMsm8255CmCallbackClientCid;
         return true;
     }
 
@@ -159,28 +130,33 @@ public:
     void RestoreState(StateReader& r) override;
 
 private:
-    CmClient& RequireClient(uint32_t proc, uint32_t id) {
-        if (CmClient* c = clients_.Find(id)) return *c;
+    Msm8255CmClient& RequireClient(uint32_t proc, uint32_t id) {
+        if (Msm8255CmClient* c = emu_.Get<Msm8255CmClients>().Find(id)) return *c;
         emu_.Get<Fatal>().Die(
             "msm8255 cm remote server: procedure %u names client 0x%08X, which this server never "
             "issued", proc, id);
     }
 
-    uint32_t Register(CmEventClass cls, uint32_t proc, const std::vector<uint32_t>& w,
+    uint32_t Register(Msm8255CmEventClass cls, uint32_t proc, const std::vector<uint32_t>& w,
                       uint32_t self_pid, const Msm8255RpcEndpoint& source);
-    void QueueCommandCallback(uint32_t cmd_cb, uint32_t data, uint32_t cmd, uint32_t self_pid,
-                              const Msm8255RpcEndpoint& source);
-    void QueuePhInfo(const CmClient& c, uint32_t cmd_cb, uint32_t data, uint32_t self_pid,
+    void SetOprtMode(uint32_t mode, uint32_t cmd_cb, uint32_t data, uint32_t self_pid,
                      const Msm8255RpcEndpoint& source);
-    void QueueInfoEvent(const CmClient& c, CmEventClass cls, uint32_t cb_proc, uint32_t event,
-                        const std::vector<uint32_t>& info);
+    void SetSysSelPref(const std::vector<uint32_t>& w, uint32_t self_pid,
+                       const Msm8255RpcEndpoint& source);
+    void QueuePhEventToAll(uint32_t event);
+    std::vector<uint32_t> PhInfo() const;
+    void QueuePhInfo(const Msm8255CmClient& c, uint32_t cmd_cb, uint32_t data, uint32_t self_pid,
+                     const Msm8255RpcEndpoint& source);
 
-    void ResetClients() {
-        clients_.Clear();
-        clients_.AddResident(kResidentClient);
+    void ResetPhoneState() {
+        oprt_mode_   = kOprtModeLpm;
+        mode_pref_   = kModePrefAutomatic;
+        network_sel_ = kNetSelAutomatic;
     }
 
-    Msm8255RpcClientTable<CmClient> clients_{UINT32_MAX};
+    uint32_t oprt_mode_   = kOprtModeLpm;
+    uint32_t mode_pref_   = kModePrefAutomatic;
+    uint32_t network_sel_ = kNetSelAutomatic;
 };
 
 uint32_t Msm8255CmRemoteServer::AnswerCall(const uint8_t* payload, uint32_t size, uint32_t out_pa,
@@ -192,63 +168,100 @@ uint32_t Msm8255CmRemoteServer::AnswerCall(const uint8_t* payload, uint32_t size
     const Msm8255OncrpcRoute reply{out_pa, out_cap, self_pid, kCmCid, peer_pid, peer_cid, call.xid};
     const Msm8255RpcEndpoint source{peer_pid, peer_cid};
 
+    auto& clients = emu_.Get<Msm8255CmClients>();
+
     uint32_t status = kClientOk;
     switch (call.proc) {
     case kProcClientInit: {
         codec.RequireArgWords(*this, call.proc, w, 2u);
         codec.RequireBoolean(*this, call.proc, w[1]);
-        CmClient* c = clients_.Issue();
+        Msm8255CmClient* c = clients.Issue(self_pid, source);
         if (!c) {
             emu_.Get<Fatal>().Die("msm8255 cm remote server: client init after %u issued ids",
-                                  clients_.LastId());
+                                  clients.LastId());
         }
-        c->self_pid = self_pid;
-        c->dest     = source;
         LOG(SocModem, "msm8255 cm remote server: client init of type %u, client 0x%08X\n", w[0],
             c->id);
         return codec.WriteOptionalReply(reply, kClientOk, w[1], c->id);
     }
     case kProcClientRelease: {
         codec.RequireArgWords(*this, call.proc, w, 1u);
-        if (!clients_.Remove(w[0])) status = UnissuedClient(call.proc, w[0]);
+        if (!clients.Remove(w[0])) status = UnissuedClient(call.proc, w[0]);
         break;
     }
-    case kProcPhReg:     status = Register(kEventsPh, call.proc, w, self_pid, source); break;
-    case kProcCallReg:   status = Register(kEventsCall, call.proc, w, self_pid, source); break;
-    case kProcSsReg:     status = Register(kEventsSs, call.proc, w, self_pid, source); break;
-    case kProcInbandReg: status = Register(kEventsInband, call.proc, w, self_pid, source); break;
-    case kProcSupsReg:   status = Register(kEventsSups, call.proc, w, self_pid, source); break;
-    case kProcStatsReg:  status = Register(kEventsStats, call.proc, w, self_pid, source); break;
+    case kProcPhReg:
+        status = Register(kMsm8255CmEventsPh, call.proc, w, self_pid, source);
+        break;
+    case kProcCallReg:
+        status = Register(kMsm8255CmEventsCall, call.proc, w, self_pid, source);
+        break;
+    case kProcSsReg:
+        status = Register(kMsm8255CmEventsSs, call.proc, w, self_pid, source);
+        break;
+    case kProcInbandReg:
+        status = Register(kMsm8255CmEventsInband, call.proc, w, self_pid, source);
+        break;
+    case kProcSupsReg:
+        status = Register(kMsm8255CmEventsSups, call.proc, w, self_pid, source);
+        break;
+    case kProcStatsReg:
+        status = Register(kMsm8255CmEventsStats, call.proc, w, self_pid, source);
+        break;
     case kProcStatsSetMask: {
         codec.RequireArgWords(*this, call.proc, w, 6u);
-        CmClient& c = RequireClient(call.proc, w[2]);
+        Msm8255CmClient& c = RequireClient(call.proc, w[2]);
         if (w[3] != kStatsModuleGsm && w[3] != kStatsModuleUmts) {
             emu_.Get<Fatal>().Die(
                 "msm8255 cm remote server: modem info mask 0x%08X%08X for stats module %u is not "
                 "modeled", w[4], w[5], w[3]);
         }
         c.stats_masks[w[3] - kStatsModuleGsm] = (static_cast<uint64_t>(w[4]) << 32) | w[5];
-        QueueCommandCallback(w[0], w[1], kStatsSetMaskCmd, self_pid, source);
+        clients.QueueCommandCallback(w[0], w[1], kStatsSetMaskCmd, self_pid, source);
         const uint32_t results[1] = {kXdrTrue};
         return codec.WriteAcceptedReply(reply, results, 1u);
     }
     case kProcSetDeltaFilters: {
-        codec.RequireArgWords(*this, call.proc, w, 3u + kDeltaFilterCount);
-        CmClient& c = RequireClient(call.proc, w[2]);
-        for (uint32_t i = 0; i < kDeltaFilterCount; ++i) c.delta_filters[i] = w[3u + i];
-        QueueCommandCallback(w[0], w[1], kDeltaFiltersCmd, self_pid, source);
+        codec.RequireArgWords(*this, call.proc, w, 3u + kMsm8255CmDeltaFilterCount);
+        Msm8255CmClient& c = RequireClient(call.proc, w[2]);
+        for (uint32_t i = 0; i < kMsm8255CmDeltaFilterCount; ++i) c.delta_filters[i] = w[3u + i];
+        clients.QueueCommandCallback(w[0], w[1], kDeltaFiltersCmd, self_pid, source);
         const uint32_t results[1] = {kXdrTrue};
         return codec.WriteAcceptedReply(reply, results, 1u);
     }
     case kProcClientAct:
     case kProcClientDeact: {
         codec.RequireArgWords(*this, call.proc, w, 1u);
-        if (CmClient* c = clients_.Find(w[0])) {
+        if (Msm8255CmClient* c = clients.Find(w[0])) {
             c->active = call.proc == kProcClientAct ? 1u : 0u;
         } else {
             status = UnissuedClient(call.proc, w[0]);
         }
         break;
+    }
+    case kProcOprtMode: {
+        codec.RequireArgWords(*this, call.proc, w, 4u);
+        RequireClient(call.proc, w[2]);
+        SetOprtMode(w[3], w[0], w[1], self_pid, source);
+        const uint32_t results[1] = {kXdrTrue};
+        return codec.WriteAcceptedReply(reply, results, 1u);
+    }
+    case kProcSysSelPref: {
+        codec.RequireArgWordsAtLeast(*this, call.proc, w, kSysSelPlmnFlagWord + 1u);
+        codec.RequireBoolean(*this, call.proc, w[kSysSelPlmnFlagWord]);
+        if (w[kSysSelPlmnFlagWord] == kXdrTrue) {
+            emu_.Get<Fatal>().Die("msm8255 cm remote server: system selection with a PLMN is not "
+                                  "modeled");
+        }
+        codec.RequireArgWords(*this, call.proc, w, kSysSelWords);
+        codec.RequireBoolean(*this, call.proc, w[kSysSelWlanFlagWord]);
+        if (w[kSysSelWlanFlagWord] == kXdrTrue) {
+            emu_.Get<Fatal>().Die("msm8255 cm remote server: system selection with a WLAN "
+                                  "preference is not modeled");
+        }
+        RequireClient(call.proc, w[2]);
+        SetSysSelPref(w, self_pid, source);
+        const uint32_t results[1] = {kXdrTrue};
+        return codec.WriteAcceptedReply(reply, results, 1u);
     }
     case kProcPhInfoGet: {
         codec.RequireArgWords(*this, call.proc, w, 3u);
@@ -258,14 +271,27 @@ uint32_t Msm8255CmRemoteServer::AnswerCall(const uint8_t* payload, uint32_t size
     }
     case kProcSsInfoGet: {
         codec.RequireArgWords(*this, call.proc, w, 3u);
-        const CmClient& c = RequireClient(call.proc, w[2]);
-        QueueCommandCallback(w[0], w[1], kSsInfoCmd, self_pid, source);
+        const Msm8255CmClient& c = RequireClient(call.proc, w[2]);
+        clients.QueueCommandCallback(w[0], w[1], kSsInfoCmd, self_pid, source);
         LOG(SocModem, "msm8255 cm remote server: serving system info for client 0x%08X: no "
                       "service\n", c.id);
-        QueueInfoEvent(c, kEventsSs, kCbProcSsEvent, kSsEventInfo,
-                       std::vector<uint32_t>(kSsInfoWords, 0u));
+        clients.QueueEvent(c, kMsm8255CmEventsSs, kCbProcSsEvent, kSsEventInfo,
+                           std::vector<uint32_t>(kSsInfoWords, 0u));
         const uint32_t results[1] = {kXdrTrue};
         return codec.WriteAcceptedReply(reply, results, 1u);
+    }
+    case kProcCallOrig: {
+        codec.RequireArgWordsAtLeast(*this, call.proc, w, 3u);
+        RequireClient(call.proc, w[2]);
+        const Msm8255CmOrigination orig =
+            emu_.Get<Msm8255CmCalls>().Originate(*this, call.proc, w, self_pid, source);
+        return codec.WriteOptionalReply(reply, kXdrTrue, orig.call_id_present, orig.call_id);
+    }
+    case kProcNumFill: {
+        const std::vector<uint32_t> results =
+            emu_.Get<Msm8255CmCalls>().FillNumber(*this, call.proc, w);
+        return codec.WriteAcceptedReply(reply, results.data(),
+                                        static_cast<uint32_t>(results.size()));
     }
     default:
         emu_.Get<Fatal>().Die("msm8255 cm remote server: procedure %u is not modeled", call.proc);
@@ -274,75 +300,94 @@ uint32_t Msm8255CmRemoteServer::AnswerCall(const uint8_t* payload, uint32_t size
     return codec.WriteAcceptedReply(reply, results, 1u);
 }
 
-uint32_t Msm8255CmRemoteServer::Register(CmEventClass cls, uint32_t proc,
+uint32_t Msm8255CmRemoteServer::Register(Msm8255CmEventClass cls, uint32_t proc,
                                          const std::vector<uint32_t>& w, uint32_t self_pid,
                                          const Msm8255RpcEndpoint& source) {
-    emu_.Get<Msm8255OncrpcCodec>().RequireArgWords(*this, proc, w, 6u);
-    if ((w[2] != kRegTypeReg && w[2] != kRegTypeDereg) || w[3] > w[4] || w[4] >= kEventsStored) {
-        emu_.Get<Fatal>().Die(
-            "msm8255 cm remote server: procedure %u registration type %u for events %u..%u "
-            "is not modeled", proc, w[2], w[3], w[4]);
+    if (emu_.Get<Msm8255CmClients>().Register(*this, cls, proc, w, self_pid, source)) {
+        return kClientOk;
     }
-    CmClient* c = clients_.Find(w[0]);
-    if (!c) return UnissuedClient(proc, w[0]);
-    const bool reg = w[2] == kRegTypeReg;
-    for (uint32_t e = w[3]; e <= w[4]; ++e) {
-        uint64_t&      word = c->events[cls * kEventWords + e / 64u];
-        const uint64_t bit  = 1ull << (e % 64u);
-        word = reg ? (word | bit) : (word & ~bit);
-    }
-    if (!reg) return kClientOk;
-    c->event_cb[cls] = w[1];
-    c->error_cb[cls] = w[5];
-    c->self_pid      = self_pid;
-    c->dest          = source;
-    return kClientOk;
+    return UnissuedClient(proc, w[0]);
 }
 
-void Msm8255CmRemoteServer::QueueCommandCallback(uint32_t cmd_cb, uint32_t data, uint32_t cmd,
-                                                 uint32_t self_pid,
-                                                 const Msm8255RpcEndpoint& source) {
-    if (cmd_cb == kRpcNoCallback) return;
-    emu_.Get<Msm8255ModemCallbacks>().Queue(
-        Msm8255ModemCallback{kCmCbProg, kCmCbVers, kCmCbClientCid, kCbProcCmd, self_pid, source,
-                             {cmd_cb, data, cmd, kCmdNoErr}, {}, 0u, 0});
-}
-
-void Msm8255CmRemoteServer::QueuePhInfo(const CmClient& c, uint32_t cmd_cb, uint32_t data,
+void Msm8255CmRemoteServer::SetOprtMode(uint32_t mode, uint32_t cmd_cb, uint32_t data,
                                         uint32_t self_pid, const Msm8255RpcEndpoint& source) {
-    QueueCommandCallback(cmd_cb, data, kPhInfoCmd, self_pid, source);
+    if (mode != kOprtModeOffline && mode != kOprtModeOnline && mode != kOprtModeLpm &&
+        mode != kOprtModePseudoOnline) {
+        emu_.Get<Fatal>().Die("msm8255 cm remote server: operating mode %u is not modeled", mode);
+    }
+    emu_.Get<Msm8255CmClients>().QueueCommandCallback(cmd_cb, data, kOprtModeCmd, self_pid,
+                                                      source);
+    LOG(SocModem, "msm8255 cm remote server: operating mode %u -> %u\n", oprt_mode_, mode);
+    oprt_mode_ = mode;
+    QueuePhEventToAll(kPhEventOprtMode);
+}
+
+void Msm8255CmRemoteServer::SetSysSelPref(const std::vector<uint32_t>& w, uint32_t self_pid,
+                                          const Msm8255RpcEndpoint& source) {
+    for (uint32_t i = 0; i < std::size(kSysSelGwFixed); ++i) {
+        if (w[kSysSelFirstFixed + i] != kSysSelGwFixed[i]) {
+            emu_.Get<Fatal>().Die(
+                "msm8255 cm remote server: system selection argument %u = 0x%08X is not modeled",
+                kSysSelFirstFixed + i, w[kSysSelFirstFixed + i]);
+        }
+    }
+    const uint32_t mode = w[kSysSelModeWord];
+    if (mode != kModePrefNoChange && mode != kModePrefAutomatic && mode != kModePrefGsmOnly &&
+        mode != kModePrefWcdmaOnly && mode != kModePrefGsmWcdmaOnly) {
+        emu_.Get<Fatal>().Die("msm8255 cm remote server: mode preference %u is not modeled", mode);
+    }
+    const uint32_t net_sel = w[kSysSelNetSelWord];
+    if (net_sel != kNetSelNoChange && net_sel != kNetSelAutomatic) {
+        emu_.Get<Fatal>().Die("msm8255 cm remote server: network selection %u is not modeled",
+                              net_sel);
+    }
+    emu_.Get<Msm8255CmClients>().QueueCommandCallback(w[0], w[1], kSysSelPrefCmd, self_pid,
+                                                      source);
+    if (mode != kModePrefNoChange) mode_pref_ = mode;
+    if (net_sel != kNetSelNoChange) network_sel_ = net_sel;
+    LOG(SocModem, "msm8255 cm remote server: system selection mode pref %u, network selection %u\n",
+        mode_pref_, network_sel_);
+    QueuePhEventToAll(kPhEventSysSelPref);
+}
+
+void Msm8255CmRemoteServer::QueuePhEventToAll(uint32_t event) {
+    emu_.Get<Msm8255CmClients>().QueueEventToAll(kMsm8255CmEventsPh, kCbProcPhEvent, event,
+                                                 PhInfo());
+}
+
+std::vector<uint32_t> Msm8255CmRemoteServer::PhInfo() const {
     std::vector<uint32_t> info(kPhInfoWords, 0u);
-    info[kPhInfoOprtModeWord] = kOprtModeLpm;
-    info[kPhInfoModePrefWord] = kModePrefAutomatic;
-    info[kPhInfoNetSelWord]   = kNetSelAutomatic;
+    info[kPhInfoOprtModeWord] = oprt_mode_;
+    info[kPhInfoModePrefWord] = mode_pref_;
+    info[kPhInfoNetSelWord]   = network_sel_;
     info[kPhInfoPlmnWord]     = kPlmnNone;
     info[kPhInfoModeCapWord]  = kModeCapGsmWcdma;
+    return info;
+}
+
+void Msm8255CmRemoteServer::QueuePhInfo(const Msm8255CmClient& c, uint32_t cmd_cb, uint32_t data,
+                                        uint32_t self_pid, const Msm8255RpcEndpoint& source) {
+    auto& clients = emu_.Get<Msm8255CmClients>();
+    clients.QueueCommandCallback(cmd_cb, data, kPhInfoCmd, self_pid, source);
     LOG(SocModem,
         "msm8255 cm remote server: phone info for client 0x%08X: operating mode %u, mode pref %u, "
         "network selection %u, capability 0x%02X\n",
-        c.id, kOprtModeLpm, kModePrefAutomatic, kNetSelAutomatic, kModeCapGsmWcdma);
-    QueueInfoEvent(c, kEventsPh, kCbProcPhEvent, kPhEventInfo, info);
-}
-
-void Msm8255CmRemoteServer::QueueInfoEvent(const CmClient& c, CmEventClass cls, uint32_t cb_proc,
-                                           uint32_t event, const std::vector<uint32_t>& info) {
-    if (c.active == 0u || c.event_cb[cls] == kRpcNoCallback ||
-        (c.events[cls * kEventWords + event / 64u] & (1ull << (event % 64u))) == 0u) {
-        return;
-    }
-    std::vector<uint32_t> args = {c.event_cb[cls], event, kXdrTrue};
-    args.insert(args.end(), info.begin(), info.end());
-    emu_.Get<Msm8255ModemCallbacks>().Queue(Msm8255ModemCallback{
-        kCmCbProg, kCmCbVers, kCmCbClientCid, cb_proc, c.self_pid, c.dest, std::move(args), {},
-        0u, 0});
+        c.id, oprt_mode_, mode_pref_, network_sel_, kModeCapGsmWcdma);
+    clients.QueueEvent(c, kMsm8255CmEventsPh, kCbProcPhEvent, kPhEventInfo, PhInfo());
 }
 
 void Msm8255CmRemoteServer::SaveState(StateWriter& w) {
-    clients_.Save(w, "cm");
+    emu_.Get<Msm8255CmClients>().SaveState(w);
+    w.Write("cm_oprt_mode", oprt_mode_);
+    w.Write("cm_mode_pref", mode_pref_);
+    w.Write("cm_network_sel", network_sel_);
 }
 
 void Msm8255CmRemoteServer::RestoreState(StateReader& r) {
-    clients_.Restore(r, "cm");
+    emu_.Get<Msm8255CmClients>().RestoreState(r);
+    r.Read("cm_oprt_mode", oprt_mode_);
+    r.Read("cm_mode_pref", mode_pref_);
+    r.Read("cm_network_sel", network_sel_);
 }
 
 }

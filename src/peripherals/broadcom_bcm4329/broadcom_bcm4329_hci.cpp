@@ -15,6 +15,7 @@ constexpr uint8_t kStatusSuccess = 0x00u;
 
 constexpr uint16_t kOpSetEventMask                    = 0x0C01u;
 constexpr uint16_t kOpReadPageTimeout                 = 0x0C17u;
+constexpr uint16_t kOpWritePageTimeout                = 0x0C18u;
 constexpr uint16_t kOpReadScanEnable                  = 0x0C19u;
 constexpr uint16_t kOpWriteScanEnable                 = 0x0C1Au;
 constexpr uint16_t kOpWriteClassOfDevice              = 0x0C24u;
@@ -88,6 +89,8 @@ bool BroadcomBcm4329Hci::Execute(uint16_t opcode, const uint8_t* params, size_t 
     }
     if (opcode == kOpSetEventMask && n == kEventMaskBytes) {
         event_mask_ = cerf::le::U64(params);
+    } else if (opcode == kOpWritePageTimeout && n == 2u && cerf::le::U16(params) != 0u) {
+        page_timeout_ = cerf::le::U16(params);
     } else if (opcode == kOpWriteScanEnable && n == 1u && params[0] <= kScanEnableLast) {
         scan_enable_ = params[0];
     } else if (opcode == kOpWriteInquiryMode && n == 1u && params[0] <= kInquiryModeLast) {

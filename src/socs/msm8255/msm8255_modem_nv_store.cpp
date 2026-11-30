@@ -30,6 +30,9 @@ constexpr uint32_t kRecordDataOff   = 8u;
 constexpr uint16_t kRecordTag       = 1u;
 constexpr uint16_t kUnindexed       = 0u;
 
+constexpr uint32_t kFactoryTestModeItem = 453u;
+constexpr uint8_t  kFactoryTestModeOff  = 0u;
+
 constexpr size_t kNoRecord = static_cast<size_t>(-1);
 
 }
@@ -121,8 +124,13 @@ size_t Msm8255ModemNvStore::RecordOffset(uint32_t item, uint32_t index) const {
 
 bool Msm8255ModemNvStore::Find(uint32_t item, uint8_t (&data)[kModemNvItemDataBytes]) const {
     const size_t at = RecordOffset(item, kUnindexed);
-    if (at == kNoRecord) return false;
-    std::memcpy(data, records_.data() + at + kRecordDataOff, kModemNvItemDataBytes);
+    if (at != kNoRecord) {
+        std::memcpy(data, records_.data() + at + kRecordDataOff, kModemNvItemDataBytes);
+        return true;
+    }
+    if (item != kFactoryTestModeItem) return false;
+    std::memset(data, 0, kModemNvItemDataBytes);
+    data[0] = kFactoryTestModeOff;
     return true;
 }
 

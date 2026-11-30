@@ -49,7 +49,8 @@ struct NvItemLayout {
 };
 
 constexpr NvItemLayout kItemLayouts[] = {
-    {74u, NvUnion::kTwoBytes},  {179u, NvUnion::kByte},     {1302u, NvUnion::kByte},
+    {74u, NvUnion::kTwoBytes},  {179u, NvUnion::kByte},     {453u, NvUnion::kByte},
+    {1302u, NvUnion::kByte},
     {3461u, NvUnion::kByte},    {5153u, NvUnion::kByte},    {5895u, NvUnion::kByte},
     {6857u, NvUnion::kWords31}, {6859u, NvUnion::kWords31}, {6860u, NvUnion::kWords31},
 };

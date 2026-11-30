@@ -1,30 +1,30 @@
+#include "../../socs/msm8255/msm8255_gpio_bus.h"
 #include "../../socs/msm8255/msm8255_mddi_client.h"
 
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/core/fatal.h>
 #include <cerfcore/core/log.h>
-#include "../../lcd/display_size_latch.h"
 #include <cerfcore/socs/guest_cpu_reset.h>
 #include <cerfcore/state/state_stream.h>
 #include <cerfcore/boards/board_context.h>
 #include "nokia_sea_ray_family_id.h"
-#include "nokia_sea_ray_panel_te.h"
+#include "nokia_sea_ray_panel_dcs.h"
 
 #include <algorithm>
-#include <bit>
 #include <cstdint>
-#include <iterator>
 #include <vector>
 
 namespace cerfcore {
 
 namespace {
 
-constexpr uint16_t kPanelWidth  = 480u;
-constexpr uint16_t kPanelHeight = 864u;
+constexpr uint16_t kPanelWidth  = kNokiaSeaRayPanelWidth;
+constexpr uint16_t kPanelHeight = kNokiaSeaRayPanelHeight;
 
 constexpr uint16_t kMfrName    = 0u;
 constexpr uint16_t kProductCode = 0u;
+
+constexpr uint32_t kBridgeResetPin = 78u;
 
 constexpr uint32_t kIdRegister = 0u;
 constexpr uint32_t kIdValue    = 0x000100A0u;
@@ -49,53 +49,6 @@ constexpr uint32_t kMaxPayloadBytes = 8u;
 constexpr uint32_t kTriggerShortPacket = 1u;
 constexpr uint32_t kTriggerLongPacket  = 13u;
 
-constexpr uint32_t kDcsEnterSleepMode      = 0x10u;
-constexpr uint32_t kDcsExitSleepMode       = 0x11u;
-constexpr uint32_t kDcsEnterPartialMode    = 0x12u;
-constexpr uint32_t kDcsEnterNormalMode     = 0x13u;
-constexpr uint32_t kDcsSetDisplayOff       = 0x28u;
-constexpr uint32_t kDcsSetDisplayOn        = 0x29u;
-constexpr uint32_t kDcsSetTearOff          = 0x34u;
-constexpr uint32_t kDcsSetTearOn           = 0x35u;
-constexpr uint32_t kDcsSetAddressMode      = 0x36u;
-constexpr uint32_t kDcsSetPixelFormat      = 0x3Au;
-constexpr uint32_t kDcsSetTearScanline     = 0x44u;
-constexpr uint32_t kDcsWriteBrightness     = 0x51u;
-constexpr uint32_t kDcsWriteControlDisplay = 0x53u;
-constexpr uint32_t kDcsWritePowerSave      = 0x55u;
-constexpr uint32_t kDcsReadId1             = 0xDAu;
-constexpr uint32_t kDcsReadId3             = 0xDCu;
-constexpr uint32_t kDcsGetPowerMode        = 0x0Au;
-
-constexpr uint32_t kTearModeVblank = 0u;
-constexpr uint32_t kDisplayOnFillByte = 0u;
-
-constexpr uint32_t kPowerModeDisplayOn = 1u << 2;
-constexpr uint32_t kPowerModeNormal    = 1u << 3;
-constexpr uint32_t kPowerModeSleepOut  = 1u << 4;
-constexpr uint32_t kPowerModePartial   = 1u << 5;
-
-constexpr uint32_t kDsiDcsShortReadResponse1Byte = 0x21u;
-constexpr uint32_t kDsiHeaderDataShift           = 8u;
-constexpr uint32_t kDsiHeaderEccShift            = 24u;
-constexpr uint32_t kDsiHeaderEccParity[] = {0xF12CB7u, 0xF2555Bu, 0x749A6Du,
-                                            0xB8E38Eu, 0xDF03F0u, 0xEFFC00u};
-
-constexpr uint32_t DsiHeaderEcc(uint32_t header) {
-    uint32_t ecc = 0u;
-    for (uint32_t bit = 0u; bit < std::size(kDsiHeaderEccParity); ++bit) {
-        if ((std::popcount(header & kDsiHeaderEccParity[bit]) & 1) != 0) ecc |= 1u << bit;
-    }
-    return ecc;
-}
-
-constexpr uint32_t DcsShortReadResponse(uint32_t data) {
-    const uint32_t header = kDsiDcsShortReadResponse1Byte | (data << kDsiHeaderDataShift);
-    return header | (DsiHeaderEcc(header) << kDsiHeaderEccShift);
-}
-
-constexpr uint32_t kPixelFormat16Bpp = 0x05u;
-
 constexpr uint32_t kBytesPerPixel = 2u;
 constexpr uint32_t kStrideBytes   = kPanelWidth * kBytesPerPixel;
 constexpr uint32_t kSurfaceBytes  = kStrideBytes * kPanelHeight;
@@ -103,11 +56,6 @@ constexpr uint32_t kSurfaceBytes  = kStrideBytes * kPanelHeight;
 constexpr uint16_t kVideoFormatRgb565 = 0x4565u;
 constexpr uint16_t kVideoFormatPacked = 0x1000u;
 constexpr uint16_t kVideoAttributes   = 0x00C3u;
-
-constexpr uint32_t kId1Data = 0xFEu;
-constexpr uint32_t kId3Data = 0x96u;
-static_assert(DcsShortReadResponse(kId1Data) == 0x0100FE21u);
-static_assert(DcsShortReadResponse(kId3Data) == 0x27009621u);
 
 class NokiaSeaRayMddiPanel : public Msm8255MddiClient {
 public:
@@ -119,9 +67,12 @@ public:
     }
 
     void OnReady() override {
-        te_ = &emu_.Get<NokiaSeaRayPanelTe>();
+        dcs_ = &emu_.Get<NokiaSeaRayPanelDcs>();
         emu_.Get<GuestCpuReset>().RegisterResetListener(
             [this](ResetLineKind) { PowerOnReset(); });
+        emu_.Get<Msm8255GpioBus>().AddOutputListener(kBridgeResetPin, [this](Msm8255GpioOutput level) {
+            SetBridgeResetLine(level == Msm8255GpioOutput::kLow);
+        });
     }
 
     Msm8255MddiClientCapability Capability() const override {
@@ -130,6 +81,7 @@ public:
     }
 
     uint32_t ReadRegister(uint32_t address) override {
+        RequireBridgeReleased("read client register", address);
         if (address == kIdRegister) {
             return kIdValue;
         }
@@ -144,6 +96,7 @@ public:
     }
 
     void WriteRegister(uint32_t address, uint32_t value) override {
+        RequireBridgeReleased("wrote client register", address);
         switch (address) {
             case kRegPacket:    packet_     = value; return;
             case kRegPayloadLo: payload_lo_ = value; return;
@@ -162,6 +115,7 @@ public:
 
     void WriteVideoStream(const Msm8255MddiVideoStream& video,
                           const uint8_t* data, uint32_t data_bytes) override {
+        RequireBridgeReleased("streamed pixels to row", video.y_start);
         if ((video.format_descriptor & ~kVideoFormatPacked) != kVideoFormatRgb565) {
             emu_.Get<Fatal>().Die(
                 "nokia lumia 800 mddi panel: the display driver streamed "
@@ -195,64 +149,72 @@ public:
     }
 
     Msm8255MddiSurface Surface() const override {
-        return {surface_.data(),          kStrideBytes,
-                kPanelWidth,              kPanelHeight,
-                PanelPixelFormat::kRgb565Le, display_on_ && !sleeping_};
+        const NokiaSeaRayPanelWindow window = dcs_->Window();
+        return {surface_.data(),
+                kStrideBytes,
+                kPanelWidth,
+                kPanelHeight,
+                PanelPixelFormat::kRgb565Le,
+                window.shows,
+                window.partial,
+                window.first_line,
+                window.last_line};
     }
 
     void SaveState(StateWriter& w) override {
         w.WriteBytes("surface", surface_.data(), surface_.size());
-        size_latch_.SaveState(w);
         w.Write<uint32_t>("packet", packet_);
         w.Write<uint32_t>("payload_lo", payload_lo_);
         w.Write<uint32_t>("payload_hi", payload_hi_);
         w.Write<uint32_t>("read_result", read_result_);
         w.Write<uint32_t>("read_armed", read_armed_ ? 1u : 0u);
-        w.Write<uint32_t>("brightness", brightness_);
-        w.Write<uint32_t>("display_on", display_on_ ? 1u : 0u);
-        w.Write<uint32_t>("sleeping", sleeping_ ? 1u : 0u);
-        w.Write<uint32_t>("partial_mode", partial_ ? 1u : 0u);
-        te_->SaveState(w);
+        w.Write<uint32_t>("bridge_reset_held", bridge_reset_held_ ? 1u : 0u);
+        dcs_->SaveState(w);
     }
 
     void RestoreState(StateReader& r) override {
         uint32_t armed = 0;
-        uint32_t on    = 0;
-        uint32_t sleep = 0;
-        uint32_t part  = 0;
+        uint32_t held  = 0;
         r.ReadBytes("surface", surface_.data(), surface_.size());
-        size_latch_.RestoreState(r);
         r.Read("packet", packet_);
         r.Read("payload_lo", payload_lo_);
         r.Read("payload_hi", payload_hi_);
         r.Read("read_result", read_result_);
         r.Read("read_armed", armed);
-        r.Read("brightness", brightness_);
-        r.Read("display_on", on);
-        r.Read("sleeping", sleep);
-        r.Read("partial_mode", part);
-        te_->RestoreState(r);
-        read_armed_ = armed != 0u;
-        display_on_ = on != 0u;
-        sleeping_   = sleep != 0u;
-        partial_    = part != 0u;
+        r.Read("bridge_reset_held", held);
+        dcs_->RestoreState(r);
+        read_armed_        = armed != 0u;
+        bridge_reset_held_ = held != 0u;
     }
 
 private:
     void PowerOnReset() {
+        ResetBridgeRegisters();
+        streamed_ = false;
+        std::fill(surface_.begin(), surface_.end(), uint8_t{0});
+    }
+
+    void ResetBridgeRegisters() {
         packet_      = 0;
         payload_lo_  = 0;
         payload_hi_  = 0;
         read_result_ = 0;
         read_armed_  = false;
-        brightness_  = 0;
-        display_on_  = false;
-        sleeping_    = true;
-        partial_     = false;
-        streamed_    = false;
-        te_->PowerOn();
-        size_latch_.Reset();
-        std::fill(surface_.begin(), surface_.end(), uint8_t{0});
+    }
+
+    void SetBridgeResetLine(bool asserted) {
+        if (asserted == bridge_reset_held_) return;
+        bridge_reset_held_ = asserted;
+        LOG(Lcd, "nokia lumia 800 mddi bridge: reset line %s by gpio %u\n",
+            asserted ? "asserted" : "released", kBridgeResetPin);
+        if (asserted) ResetBridgeRegisters();
+    }
+
+    void RequireBridgeReleased(const char* access, uint32_t value) {
+        if (!bridge_reset_held_) return;
+        emu_.Get<Fatal>().Die(
+            "nokia lumia 800 mddi bridge: the display driver %s %u while gpio %u holds the bridge in reset",
+            access, value, kBridgeResetPin);
     }
 
     void RequireWindow(const Msm8255MddiVideoStream& video) {
@@ -333,118 +295,15 @@ private:
 
         const uint32_t command = PayloadByte(0);
         if (type == kDsiRead) {
-            ArmRead(command);
+            read_result_ = dcs_->ReadResponse(command);
+            read_armed_  = true;
             return;
         }
-        ExecuteDisplayCommand(command, bytes - 1u);
-    }
-
-    void RequireParameters(uint32_t command, uint32_t have, uint32_t want) {
-        if (have == want) {
-            return;
+        uint8_t parameters[kMaxPayloadBytes - 1u] = {};
+        for (uint32_t i = 1u; i < bytes; ++i) {
+            parameters[i - 1u] = static_cast<uint8_t>(PayloadByte(i));
         }
-        emu_.Get<Fatal>().Die(
-            "nokia lumia 800 mddi panel: the display driver issued command "
-            "0x%02X with %u parameters, and this panel models it with %u",
-            command, have, want);
-    }
-
-    void ExecuteDisplayCommand(uint32_t command, uint32_t parameters) {
-        switch (command) {
-            case kDcsEnterSleepMode:
-                RequireParameters(command, parameters, 0u);
-                sleeping_ = true;
-                te_->SetScanning(false);
-                return;
-            case kDcsExitSleepMode:
-                RequireParameters(command, parameters, 0u);
-                sleeping_ = false;
-                te_->SetScanning(true);
-                return;
-            case kDcsSetDisplayOff:
-                RequireParameters(command, parameters, 0u);
-                display_on_ = false;
-                return;
-            case kDcsSetTearOff:
-                RequireParameters(command, parameters, 0u);
-                te_->SetTearOff();
-                return;
-            case kDcsSetDisplayOn:
-                if (parameters != 0u) {
-                    RequireParameters(command, parameters, 1u);
-                    if (PayloadByte(1u) != kDisplayOnFillByte) {
-                        emu_.Get<Fatal>().Die(
-                            "nokia lumia 800 mddi panel: set_display_on with parameter 0x%02X",
-                            PayloadByte(1u));
-                    }
-                }
-                display_on_ = true;
-                size_latch_.PublishOnce(emu_, display_on_ && !sleeping_);
-                return;
-            case kDcsEnterPartialMode:
-            case kDcsEnterNormalMode:
-                RequireParameters(command, parameters, 0u);
-                partial_ = command == kDcsEnterPartialMode;
-                return;
-            case kDcsWriteBrightness:
-                RequireParameters(command, parameters, 1u);
-                brightness_ = PayloadByte(1u);
-                return;
-            case kDcsSetTearOn:
-                RequireParameters(command, parameters, 1u);
-                if (PayloadByte(1u) != kTearModeVblank) {
-                    emu_.Get<Fatal>().Die(
-                        "nokia lumia 800 mddi panel: set_tear_on mode %u", PayloadByte(1u));
-                }
-                te_->SetTearLine(0u);
-                return;
-            case kDcsSetAddressMode:
-            case kDcsWriteControlDisplay:
-            case kDcsWritePowerSave:
-                RequireParameters(command, parameters, 1u);
-                return;
-            case kDcsSetTearScanline:
-                RequireParameters(command, parameters, 2u);
-                te_->SetTearLine((PayloadByte(1u) << 8) | PayloadByte(2u));
-                return;
-            case kDcsSetPixelFormat:
-                RequireParameters(command, parameters, 1u);
-                if (PayloadByte(1u) != kPixelFormat16Bpp) {
-                    emu_.Get<Fatal>().Die(
-                        "nokia lumia 800 mddi panel: the display driver set "
-                        "pixel format 0x%02X, and this panel presents 16 bits "
-                        "per pixel", PayloadByte(1u));
-                }
-                return;
-            default:
-                break;
-        }
-        emu_.Get<Fatal>().Die(
-            "nokia lumia 800 mddi panel: the display driver issued display "
-            "command 0x%02X with %u parameters, and this panel models no such "
-            "command", command, parameters);
-    }
-
-    uint32_t PowerMode() const {
-        uint32_t mode = 0u;
-        if (display_on_) mode |= kPowerModeDisplayOn;
-        if (!sleeping_) mode |= kPowerModeSleepOut;
-        mode |= partial_ ? kPowerModePartial : kPowerModeNormal;
-        return mode;
-    }
-
-    void ArmRead(uint32_t command) {
-        switch (command) {
-            case kDcsReadId1:      read_result_ = DcsShortReadResponse(kId1Data); break;
-            case kDcsReadId3:      read_result_ = DcsShortReadResponse(kId3Data); break;
-            case kDcsGetPowerMode: read_result_ = DcsShortReadResponse(PowerMode()); break;
-            default:
-                emu_.Get<Fatal>().Die(
-                    "nokia lumia 800 mddi panel: the display driver read "
-                    "display command 0x%02X, and this panel answers only its "
-                    "identification and power mode reads", command);
-        }
-        read_armed_ = true;
+        dcs_->Execute(command, parameters, bytes - 1u);
     }
 
     static bool IsConfiguredRegister(uint32_t address) {
@@ -466,16 +325,11 @@ private:
     uint32_t payload_hi_  = 0;
     uint32_t read_result_ = 0;
     bool     read_armed_  = false;
-
-    uint32_t brightness_ = 0;
-    bool     display_on_ = false;
-    bool     sleeping_   = true;
-    bool     partial_    = false;
+    bool     bridge_reset_held_ = false;
 
     std::vector<uint8_t> surface_ = std::vector<uint8_t>(kSurfaceBytes, 0u);
-    DisplaySizeLatch     size_latch_;
     bool                 streamed_ = false;
-    NokiaSeaRayPanelTe*  te_       = nullptr;
+    NokiaSeaRayPanelDcs* dcs_      = nullptr;
 };
 
 }

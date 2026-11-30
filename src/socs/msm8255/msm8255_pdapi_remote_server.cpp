@@ -166,7 +166,7 @@ uint32_t Msm8255PdapiRemoteServer::AnswerXtra(uint32_t proc, const std::vector<u
     case kProcXtraSetData: {
         RequireAtLeast(proc, w, 8u);
         RequireValue(proc, "xtra part length", w[4], w[3]);
-        RequireWords(proc, w, 5u + (w[4] + 3u) / 4u + 3u);
+        RequireWords(proc, w, 5u + XdrOpaqueWords(w[4]) + 3u);
         engine.XtraDataPart(cmd, w[1]);
         break;
     }

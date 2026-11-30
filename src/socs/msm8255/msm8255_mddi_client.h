@@ -37,12 +37,15 @@ inline constexpr uint32_t kMsm8255MddiVideoStreamHeaderBytes = 26u;
 inline constexpr uint32_t kMsm8255MddiPixelDataCrcBytes      = 2u;
 
 struct Msm8255MddiSurface {
-    const uint8_t*   pixels;
-    uint32_t         stride_bytes;
-    uint32_t         width;
-    uint32_t         height;
-    PanelPixelFormat format;
-    bool             visible;
+    const uint8_t*   pixels       = nullptr;
+    uint32_t         stride_bytes = 0u;
+    uint32_t         width        = 0u;
+    uint32_t         height       = 0u;
+    PanelPixelFormat format       = PanelPixelFormat::kRgb565Le;
+    bool             visible      = false;
+    bool             partial      = false;
+    uint32_t         first_line   = 0u;
+    uint32_t         last_line    = 0u;
 };
 
 class Msm8255MddiClient : public Service {
