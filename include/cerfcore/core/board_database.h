@@ -69,6 +69,7 @@ struct DbPart {
     std::optional<uint32_t> row_bits;
     std::optional<uint32_t> column_bits;
     std::optional<uint32_t> bank_bits;
+    std::optional<uint32_t> data_bits;
     std::string             technology;
     bool                    clamp_viewport;
     std::string             chemistry;

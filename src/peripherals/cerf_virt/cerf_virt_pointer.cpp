@@ -1,7 +1,6 @@
 #include "cerf_virt_pointer.h"
 #include <cerfcore/peripherals/cerf_virt/cerf_virt_addr_map.h>
 #include <cerfcore/peripherals/cerf_virt/cerf_virt_pointer_regs.h>
-#include "cerf_guest_liveness.h"
 
 #include "../peripheral_dispatcher.h"
 #include <cerfcore/boards/board_context.h>
@@ -24,9 +23,13 @@ bool CerfVirtPointer::ShouldRegister() {
 }
 
 void CerfVirtPointer::OnReady() {
-    emu_.Get<GuestCpuReset>().RegisterResetListener([this](ResetLineKind) {
+    auto& reset = emu_.Get<GuestCpuReset>();
+    reset.RegisterResetListener([this](ResetLineKind) {
         if (!emu_.Get<GuestCpuReset>().DeliveredResetWasResume())
-            no_injector_.store(false, std::memory_order_release);
+            guest_ready_.store(false, std::memory_order_release);
+    });
+    reset.RegisterResetReleaseListener([this] {
+        if (!emu_.Get<GuestCpuReset>().DeliveredResetWasResume()) emu_.Get<PointerRouter>().RearmAutoSelect();
     });
     emu_.Get<PeripheralDispatcher>().Register(this);
 }
@@ -64,12 +67,11 @@ uint32_t CerfVirtPointer::ReadWord(uint32_t addr) {
 }
 
 void CerfVirtPointer::WriteWord(uint32_t addr, uint32_t value) {
-    if (addr - MmioBase() != CerfVirt::kPtrNoInjector)
+    if (addr - MmioBase() != CerfVirt::kPtrGuestReady)
         emu_.Get<Fatal>().Die("[CerfVirtPointer] write +0x%X = 0x%08X", addr - MmioBase(), value);
-    no_injector_.store(value != 0u, std::memory_order_release);
-    LOG(GuestAdditions, "guest additions: the guest %s pointer input\n",
-        value != 0u ? "cannot inject" : "injects");
-    emu_.Get<PointerRouter>().ReevaluateAuto();
+    guest_ready_.store(value != 0u, std::memory_order_release);
+    LOG(GuestAdditions, "guest additions: guest pointer input ready = %u\n", value != 0u ? 1u : 0u);
+    emu_.Get<PointerRouter>().ReadinessChanged();
 }
 
 void CerfVirtPointer::SaveState(StateWriter& w) {
@@ -78,7 +80,7 @@ void CerfVirtPointer::SaveState(StateWriter& w) {
     w.Write<uint32_t>("buttons", buttons_.load());
     w.Write<uint32_t>("wheel", wheel_.load());
     w.Write<uint32_t>("seq", seq_.load());
-    w.Write<uint8_t>("no_injector", no_injector_.load(std::memory_order_acquire) ? 1u : 0u);
+    w.Write<uint8_t>("guest_ready", guest_ready_.load(std::memory_order_acquire) ? 1u : 0u);
 }
 
 void CerfVirtPointer::RestoreState(StateReader& r) {
@@ -88,9 +90,9 @@ void CerfVirtPointer::RestoreState(StateReader& r) {
     r.Read("buttons", v); buttons_.store(v);
     r.Read("wheel", v); wheel_.store(v);
     r.Read("seq", v); seq_.store(v);
-    uint8_t no_injector = 0;
-    r.Read("no_injector", no_injector);
-    no_injector_.store(no_injector != 0u, std::memory_order_release);
+    uint8_t ready = 0;
+    r.Read("guest_ready", ready);
+    guest_ready_.store(ready != 0u, std::memory_order_release);
     std::lock_guard<std::mutex> lock(mutex_);
     held_.Clear();
     change_unseen_ = false;
@@ -145,9 +147,7 @@ public:
         return emu_.Get<DeviceConfig>().guest_additions;
     }
 
-    bool SourceReady() const override {
-        return emu_.Get<CerfGuestLiveness>().IsAlive() && emu_.Get<CerfVirtPointer>().GuestInjects();
-    }
+    bool SourceReady() const override { return emu_.Get<CerfVirtPointer>().GuestReady(); }
 
 protected:
     void Move(int sx, int sy, uint32_t button_mask) override {

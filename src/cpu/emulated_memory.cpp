@@ -271,7 +271,20 @@ uint8_t* EmulatedMemory::TryTranslateRange(uint64_t paddr, uint64_t size, bool w
 uint8_t* EmulatedMemory::TryTranslateRangeUnfenced(uint64_t paddr, uint64_t size, bool write) {
     if (size == 0 || paddr > UINT32_MAX || size > (uint64_t{1} << 32) - paddr)
         return nullptr;
-    Region* r = FindRegion(static_cast<uint32_t>(paddr));
+    return RangeIn(FindRegion(static_cast<uint32_t>(paddr)), paddr, size, write);
+}
+
+uint8_t* EmulatedMemory::TranslateBacking(uint32_t paddr, uint32_t size, bool write) {
+    uint8_t* const host = RangeIn(FindBackingRegion(paddr), paddr, size, write);
+    if (!host) {
+        emu_.Get<Fatal>().Die("EmulatedMemory::TranslateBacking 0x%08X size 0x%X %s has no backed range",
+                              paddr, size, write ? "write" : "read");
+    }
+    fences_->Wait(paddr, size, write);
+    return host;
+}
+
+uint8_t* EmulatedMemory::RangeIn(Region* r, uint64_t paddr, uint64_t size, bool write) {
     if (!r || (write && IsFlash(*r)))
         return nullptr;
     const uint64_t offset = paddr - r->base;

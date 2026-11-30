@@ -2,6 +2,7 @@
 
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/boards/board_context.h>
+#include "../../socs/pr31x00/pr31x00_dram_banks.h"
 #include "sharp_mobilon_hc_family_id.h"
 #include "sharp_mobilon_hc_memory.h"
 
@@ -11,13 +12,6 @@
 namespace cerfcore {
 
 namespace {
-
-/* TX39 BIU System Address Map: DRAMBANK0CS1 0x00000000, DRAMBANK1CS1 0x02000000,
-   DRAMBANK_LEN 0x02000000 (ENCS1DRAM clear). */
-constexpr uint32_t kBank0PaBase     = 0x00000000u;
-constexpr uint32_t kBank0DecodeSpan = 0x02000000u;
-constexpr uint32_t kBank1PaBase     = 0x02000000u;
-constexpr uint32_t kBank1DecodeSpan = 0x02000000u;
 
 /* TX39 BIU CONFIG_REG 0x10C00000, len 0x00200000; kseg1 VA 0xB0C00000. */
 constexpr uint32_t kRegsVaBase = 0xB0C00000u;
@@ -34,8 +28,10 @@ public:
 
     void OnReady() override {
         const auto& memory = emu_.Get<SharpMobilonHcMemory>();
-        bank0_ = CachedWindowDram(kBank0PaBase, memory.Bank0Bytes(), kBank0DecodeSpan, kBank0DecodeSpan);
-        bank1_ = CachedWindowDram(kBank1PaBase, memory.Bank1Bytes(), kBank1DecodeSpan, kBank1DecodeSpan);
+        bank0_ = CachedWindowDram(kPr31x00DramBank0Base, memory.Bank0Bytes(), kPr31x00DramBankBytes,
+                                  kPr31x00DramBankBytes);
+        bank1_ = CachedWindowDram(kPr31x00DramBank1Base, memory.Bank1Bytes(), kPr31x00DramBankBytes,
+                                  kPr31x00DramBankBytes);
         rom_   = PlaceEntryXipRom(bank0_.region.va_base, bank0_.region.size);
     }
 

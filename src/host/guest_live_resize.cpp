@@ -1,6 +1,5 @@
 #include <cerfcore/host/guest_live_resize.h>
 
-#include "../boot/guest_xip_image.h"
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/core/device_config.h>
 #include <cerfcore/core/log.h>
@@ -16,16 +15,10 @@ REGISTER_SERVICE(GuestLiveResize);
 
 bool GuestLiveResize::ShouldRegister() { return emu_.Get<DeviceConfig>().guest_additions; }
 
-bool GuestLiveResize::Supported() const {
-    if (emu_.Get<CerfVirtResize>().GuestFixedSize()) return false;
-    uint16_t major = 0, minor = 0;
-    auto*    image = emu_.TryGet<GuestXipImage>();
-    if (!image || !image->KernelSubsystemVersion(major, minor)) return true;
-    return major > 3;
-}
+bool GuestLiveResize::Supported() const { return emu_.Get<CerfVirtResize>().GuestReady(); }
 
-void GuestLiveResize::Request(uint32_t surface_w, uint32_t surface_h) {
-    if (surface_w == 0 || surface_h == 0) return;
+bool GuestLiveResize::Request(uint32_t surface_w, uint32_t surface_h) {
+    if (!Supported() || surface_w == 0 || surface_h == 0) return false;
     auto&          presentation = emu_.Get<HostPresentation>();
     const uint32_t current_w    = presentation.SurfaceWidth();
     const uint32_t current_h    = presentation.SurfaceHeight();
@@ -33,8 +26,8 @@ void GuestLiveResize::Request(uint32_t surface_w, uint32_t surface_h) {
         current_h);
     const bool pending = last_w_ != 0 && (last_w_ != current_w || last_h_ != current_h);
     if (pending ? (surface_w == last_w_ && surface_h == last_h_) : (surface_w == current_w && surface_h == current_h))
-        return;
-    if (!emu_.Get<CerfVirtFramebuffer>().FitsPrimary(surface_w, surface_h, "live resize")) return;
+        return true;
+    if (!emu_.Get<CerfVirtFramebuffer>().FitsPrimary(surface_w, surface_h, "live resize")) return false;
     last_w_ = surface_w;
     last_h_ = surface_h;
     {
@@ -42,6 +35,7 @@ void GuestLiveResize::Request(uint32_t surface_w, uint32_t surface_h) {
         emu_.Get<CerfVirtResize>().RequestResize(surface_w, surface_h);
     }
     emu_.Get<UserConfigWriter>().WriteConfigurableScreenSize(surface_w, surface_h);
+    return true;
 }
 
 }

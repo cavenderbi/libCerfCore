@@ -2,7 +2,7 @@
 
 #include <cerfcore/core/service.h>
 #include "../../platform/host_shared_folder.h"
-#include "cerf_virt_folder_share_regs.h"
+#include <cerfcore/peripherals/cerf_virt/cerf_virt_folder_share_regs.h>
 
 #include <cstdint>
 #include <memory>

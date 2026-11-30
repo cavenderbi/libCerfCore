@@ -16,9 +16,10 @@ public:
     void                 Register(Source* src);
     std::vector<Source*> Sources() const;
     Source*              Active() const;
-    void                 SetActive(Source* src);
-    void                 CycleNext();
-    void                 ReevaluateAuto();
+    bool                 SetActive(Source* src);
+    bool                 CanCycle() const;
+    bool                 CycleNext();
+    void                 ReadinessChanged();
     void                 RearmAutoSelect();
 
 protected:
@@ -29,8 +30,9 @@ protected:
 
 private:
     template <typename Mutate>
-    void Update(Mutate mutate);
+    bool Update(Mutate mutate);
     void SelectAutoLocked();
+    bool CycleTargetLocked(const Source* s) const;
 
     mutable std::mutex   selection_mtx_;
     std::vector<Source*> sources_;

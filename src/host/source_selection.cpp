@@ -12,7 +12,7 @@ namespace cerfcore {
 
 template <typename Source>
 template <typename Mutate>
-void SourceSelection<Source>::Update(Mutate mutate) {
+bool SourceSelection<Source>::Update(Mutate mutate) {
     bool changed = false;
     {
         std::lock_guard<std::mutex> lk(selection_mtx_);
@@ -22,6 +22,7 @@ void SourceSelection<Source>::Update(Mutate mutate) {
         changed = active_ != before || sources_.size() != count;
     }
     if (changed) SelectionChanged();
+    return changed;
 }
 
 template <typename Source>
@@ -47,11 +48,44 @@ Source* SourceSelection<Source>::Active() const {
 }
 
 template <typename Source>
-void SourceSelection<Source>::SetActive(Source* src) {
+bool SourceSelection<Source>::SetActive(Source* src) {
+    bool picked = false;
     Update([&] {
         for (Source* s : sources_) {
-            if (s != src) continue;
+            if (s != src || !s->SourceReady()) continue;
             active_      = src;
+            user_picked_ = true;
+            picked       = true;
+            return;
+        }
+    });
+    return picked;
+}
+
+template <typename Source>
+bool SourceSelection<Source>::CycleTargetLocked(const Source* s) const {
+    return s != active_ && s->SourceReady();
+}
+
+template <typename Source>
+bool SourceSelection<Source>::CanCycle() const {
+    std::lock_guard<std::mutex> lk(selection_mtx_);
+    for (const Source* s : sources_)
+        if (CycleTargetLocked(s)) return true;
+    return false;
+}
+
+template <typename Source>
+bool SourceSelection<Source>::CycleNext() {
+    return Update([&] {
+        const size_t count = sources_.size();
+        size_t       start = count;
+        for (size_t i = 0; i < count; ++i)
+            if (sources_[i] == active_) start = i;
+        for (size_t k = 1; k <= count; ++k) {
+            Source* s = sources_[(start == count ? k - 1 : start + k) % count];
+            if (!CycleTargetLocked(s)) continue;
+            active_      = s;
             user_picked_ = true;
             return;
         }
@@ -59,33 +93,20 @@ void SourceSelection<Source>::SetActive(Source* src) {
 }
 
 template <typename Source>
-void SourceSelection<Source>::CycleNext() {
-    Update([&] {
-        if (sources_.size() < 2) return;
-        user_picked_ = true;
-        for (size_t i = 0; i < sources_.size(); ++i) {
-            if (sources_[i] == active_) {
-                active_ = sources_[(i + 1) % sources_.size()];
-                return;
-            }
-        }
-        active_ = sources_.front();
-    });
-}
-
-template <typename Source>
-void SourceSelection<Source>::ReevaluateAuto() {
-    Update([&] {
-        if (!user_picked_) SelectAutoLocked();
-    });
+void SourceSelection<Source>::ReadinessChanged() {
+    if (!Update([&] {
+            if (!user_picked_) SelectAutoLocked();
+        }))
+        SelectionChanged();
 }
 
 template <typename Source>
 void SourceSelection<Source>::RearmAutoSelect() {
-    Update([&] {
-        user_picked_ = false;
-        SelectAutoLocked();
-    });
+    if (!Update([&] {
+            user_picked_ = false;
+            SelectAutoLocked();
+        }))
+        SelectionChanged();
 }
 
 template <typename Source>

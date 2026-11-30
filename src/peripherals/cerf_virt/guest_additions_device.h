@@ -14,7 +14,7 @@ public:
     bool ShouldRegister() override;
     void OnReady() override;
 
-    void LiveResizeChanged();
+    void FeaturesChanged();
 
     std::string       ObjectId() const override { return "guest_additions"; }
     static constexpr char kObjectName[] = "Guest Additions";

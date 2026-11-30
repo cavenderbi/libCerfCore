@@ -1,41 +1,48 @@
 #pragma once
 
+#if defined(_MSC_VER) && _MSC_VER < 1600
+typedef unsigned int   uint32_t;
+typedef int            int32_t;
+typedef unsigned short uint16_t;
+#else
 #include <cstdint>
+#endif
 
 namespace cerfcore {
 
 namespace CerfVirt {
 
-constexpr uint32_t kTmCmdGen     = 0x00;
-constexpr uint32_t kTmCmdCode    = 0x04;
-constexpr uint32_t kTmCmdPid     = 0x08;
+const uint32_t kTmCmdGen     = 0x00u;
+const uint32_t kTmCmdCode    = 0x04u;
+const uint32_t kTmCmdPid     = 0x08u;
 
-constexpr uint32_t kTmCmdRunLen  = 0x0C;
-constexpr uint32_t kTmCmdRunText = 0x100;
+const uint32_t kTmCmdRunLen  = 0x0Cu;
+const uint32_t kTmCmdRunText = 0x100u;
 
-constexpr uint32_t kTmRespCmdGen  = 0x40;
-constexpr uint32_t kTmRespStatus  = 0x44;
-constexpr uint32_t kTmRespErr     = 0x48;
-constexpr uint32_t kTmRespCount   = 0x50;
-constexpr uint32_t kTmRespTotal   = 0x54;
-constexpr uint32_t kTmRecIndex    = 0x60;
-constexpr uint32_t kTmRecKick     = 0x64;
-constexpr uint32_t kTmRespKick    = 0x80;
+const uint32_t kTmRespCmdGen  = 0x40u;
+const uint32_t kTmRespStatus  = 0x44u;
+const uint32_t kTmRespErr     = 0x48u;
+const uint32_t kTmRespCount   = 0x50u;
+const uint32_t kTmRespTotal   = 0x54u;
+const uint32_t kTmRecIndex    = 0x60u;
+const uint32_t kTmRecKick     = 0x64u;
+const uint32_t kTmRespKick    = 0x80u;
+const uint32_t kTmGuestReady  = 0x84u;
 
-constexpr uint32_t kTmRecData     = 0x200;
+const uint32_t kTmRecData     = 0x200u;
 
-constexpr uint32_t kTmCmdNone         = 0;
-constexpr uint32_t kTmCmdList         = 1;
-constexpr uint32_t kTmCmdKill         = 2;
-constexpr uint32_t kTmCmdSwitchTo     = 3;
-constexpr uint32_t kTmCmdRun          = 4;
-constexpr uint32_t kTmCmdListWindows  = 5;
-constexpr uint32_t kTmCmdSwitchToWin  = 6;
+const uint32_t kTmCmdNone         = 0u;
+const uint32_t kTmCmdList         = 1u;
+const uint32_t kTmCmdKill         = 2u;
+const uint32_t kTmCmdSwitchTo     = 3u;
+const uint32_t kTmCmdRun          = 4u;
+const uint32_t kTmCmdListWindows  = 5u;
+const uint32_t kTmCmdSwitchToWin  = 6u;
 
-constexpr uint32_t kTmRunMaxWchars     = 256;
-constexpr uint32_t kTmMaxProcRecords   = 256;
-constexpr uint32_t kTmProcNameWchars   = 64;
-constexpr uint32_t kTmWindowTitleWchars = 64;
+const uint32_t kTmRunMaxWchars      = 256u;
+const uint32_t kTmMaxProcRecords    = 256u;
+const uint32_t kTmProcNameWchars    = 64u;
+const uint32_t kTmWindowTitleWchars = 64u;
 
 struct TaskManagerProcRecord {
     uint32_t pid;
@@ -46,8 +53,7 @@ struct TaskManagerProcRecord {
     uint16_t name[kTmProcNameWchars];
 };
 
-static_assert(sizeof(TaskManagerProcRecord) == 148,
-              "record layout must stay byte-identical to the guest pump's");
+typedef char TaskManagerProcRecordSize[(sizeof(TaskManagerProcRecord) == 148) ? 1 : -1];
 
 struct TaskManagerWindowRecord {
     uint32_t hwnd;
@@ -57,10 +63,9 @@ struct TaskManagerWindowRecord {
     uint16_t title[kTmWindowTitleWchars];
 };
 
-constexpr uint32_t kTmWinFlagVisible = 0x1;
+const uint32_t kTmWinFlagVisible = 0x1u;
 
-static_assert(sizeof(TaskManagerWindowRecord) == 144,
-              "record layout must stay byte-identical to the guest pump's");
+typedef char TaskManagerWindowRecordSize[(sizeof(TaskManagerWindowRecord) == 144) ? 1 : -1];
 
 }
 

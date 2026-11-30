@@ -36,6 +36,9 @@ constexpr uint32_t kCfg0EnCs1Dram = 1u << 20;
 
 constexpr uint32_t kCfg0Banks = 0x000FFFF0u;
 
+constexpr uint32_t kCfg0Bank0ConfShift = 16u;
+constexpr uint32_t kCfg0Bank0Conf      = 3u << kCfg0Bank0ConfShift;
+
 /* §4.7.4: CARD2ACCVAL<31:28> CARD1ACCVAL<27:24> CARD2IOACCVAL<23:20>
    CARD1IOACCVAL<19:16> ENMCS3PAGE<15> ENMCS2PAGE<14> ENMCS1PAGE<13> ENMCS0PAGE<12>
    ENCS3PAGE<11> ENCS2PAGE<10> ENCS1PAGE<9> ENCS0PAGE<8> CARD2WAITEN<7> CARD1WAITEN<6>
@@ -89,9 +92,27 @@ void Pr31x00Biu::OnReady() {
     ApplyUserWindows();
     emu_.Get<Pr31x00ResetLine>().RegisterResetListener([this] {
         reg_ = kResetRegs;
-        ApplyCsPortSizes();
-        ApplyUserWindows();
+        ApplyConfig0();
     });
+}
+
+void Pr31x00Biu::RegisterConfig0Listener(std::function<void()> fn) {
+    config0_listeners_.Add(std::move(fn));
+}
+
+uint32_t Pr31x00Biu::Bank0Conf() const {
+    return (reg_[0] & kCfg0Bank0Conf) >> kCfg0Bank0ConfShift;
+}
+
+void Pr31x00Biu::PresetBank0Conf(uint32_t conf) {
+    reg_[0] = (reg_[0] & ~kCfg0Bank0Conf) | ((conf << kCfg0Bank0ConfShift) & kCfg0Bank0Conf);
+    ApplyConfig0();
+}
+
+void Pr31x00Biu::ApplyConfig0() {
+    ApplyCsPortSizes();
+    ApplyUserWindows();
+    config0_listeners_.Call();
 }
 
 void Pr31x00Biu::ApplyCsPortSizes() {
@@ -111,6 +132,7 @@ void Pr31x00Biu::ApplyUserWindows() {
 
 void Pr31x00Biu::PresetBanks(uint32_t banks) {
     reg_[0] = (reg_[0] & ~kCfg0Banks) | banks;
+    ApplyConfig0();
 }
 
 bool Pr31x00Biu::Card1IoSpace() const { return (reg_[3] & kCfg3Card1IoEn) != 0; }
@@ -150,8 +172,7 @@ void Pr31x00Biu::WriteConfig0(uint32_t addr, uint32_t value) {
         HaltUnsupportedAccess("PR31x00 BIU MEM_CONFIG0 ENCS1DRAM", addr, value);
     }
     reg_[0] = value;
-    ApplyCsPortSizes();
-    ApplyUserWindows();
+    ApplyConfig0();
 }
 
 void Pr31x00Biu::WriteConfig3(uint32_t addr, uint32_t value) {
@@ -182,8 +203,7 @@ void Pr31x00Biu::SaveState(StateWriter& w) {
 
 void Pr31x00Biu::RestoreState(StateReader& r) {
     for (uint32_t i = 0; i < kRegs; ++i) r.Read("reg", reg_[i]);
-    ApplyCsPortSizes();
-    ApplyUserWindows();
+    ApplyConfig0();
 }
 
 REGISTER_SERVICE(Pr31x00Biu);

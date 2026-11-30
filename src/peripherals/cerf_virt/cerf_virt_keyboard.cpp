@@ -1,6 +1,5 @@
 #include "cerf_virt_keyboard.h"
 #include <cerfcore/peripherals/cerf_virt/cerf_virt_addr_map.h>
-#include "cerf_guest_liveness.h"
 
 #include "../peripheral_dispatcher.h"
 #include "../../host/pc_special_key_order.h"
@@ -23,9 +22,13 @@ bool CerfVirtKeyboard::ShouldRegister() {
 }
 
 void CerfVirtKeyboard::OnReady() {
-    emu_.Get<GuestCpuReset>().RegisterResetListener([this](ResetLineKind) {
+    auto& reset = emu_.Get<GuestCpuReset>();
+    reset.RegisterResetListener([this](ResetLineKind) {
         if (!emu_.Get<GuestCpuReset>().DeliveredResetWasResume())
-            no_injector_.store(false, std::memory_order_release);
+            guest_ready_.store(false, std::memory_order_release);
+    });
+    reset.RegisterResetReleaseListener([this] {
+        if (!emu_.Get<GuestCpuReset>().DeliveredResetWasResume()) emu_.Get<KeyboardRouter>().RearmAutoSelect();
     });
     emu_.Get<PeripheralDispatcher>().Register(this);
 }
@@ -46,12 +49,11 @@ uint32_t CerfVirtKeyboard::ReadWord(uint32_t addr) {
 }
 
 void CerfVirtKeyboard::WriteWord(uint32_t addr, uint32_t value) {
-    if (addr - MmioBase() != CerfVirt::kKbNoInjector)
+    if (addr - MmioBase() != CerfVirt::kKbGuestReady)
         emu_.Get<Fatal>().Die("[CerfVirtKeyboard] write +0x%X = 0x%08X", addr - MmioBase(), value);
-    no_injector_.store(value != 0u, std::memory_order_release);
-    LOG(GuestAdditions, "guest additions: the guest %s keyboard input\n",
-        value != 0u ? "cannot inject" : "injects");
-    emu_.Get<KeyboardRouter>().ReevaluateAuto();
+    guest_ready_.store(value != 0u, std::memory_order_release);
+    LOG(GuestAdditions, "guest additions: guest keyboard input ready = %u\n", value != 0u ? 1u : 0u);
+    emu_.Get<KeyboardRouter>().ReadinessChanged();
 }
 
 void CerfVirtKeyboard::PushKey(uint8_t vk, bool key_up) {
@@ -66,7 +68,7 @@ void CerfVirtKeyboard::SaveState(StateWriter& w) {
     w.Write<uint32_t>("write_seq", write_seq_.load());
     for (uint32_t i = 0; i < CerfVirt::kKbRingCount; ++i)
         w.Write<uint32_t>("ring", ring_[i].load());
-    w.Write<uint8_t>("no_injector", no_injector_.load(std::memory_order_acquire) ? 1u : 0u);
+    w.Write<uint8_t>("guest_ready", guest_ready_.load(std::memory_order_acquire) ? 1u : 0u);
 }
 
 void CerfVirtKeyboard::RestoreState(StateReader& r) {
@@ -75,9 +77,9 @@ void CerfVirtKeyboard::RestoreState(StateReader& r) {
     for (uint32_t i = 0; i < CerfVirt::kKbRingCount; ++i) {
         r.Read("ring", v); ring_[i].store(v);
     }
-    uint8_t no_injector = 0;
-    r.Read("no_injector", no_injector);
-    no_injector_.store(no_injector != 0u, std::memory_order_release);
+    uint8_t ready = 0;
+    r.Read("guest_ready", ready);
+    guest_ready_.store(ready != 0u, std::memory_order_release);
 }
 
 namespace {
@@ -100,9 +102,7 @@ public:
     bool           Stock() const override { return false; }
     int            SourcePriority() const override { return 100; }
 
-    bool SourceReady() const override {
-        return emu_.Get<CerfGuestLiveness>().IsAlive() && emu_.Get<CerfVirtKeyboard>().GuestInjects();
-    }
+    bool SourceReady() const override { return emu_.Get<CerfVirtKeyboard>().GuestReady(); }
 
     void OnHostKey(uint8_t vk, bool key_up) override {
         emu_.Get<CerfVirtKeyboard>().PushKey(vk, key_up);

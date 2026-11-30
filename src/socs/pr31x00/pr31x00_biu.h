@@ -1,9 +1,11 @@
 #pragma once
 
 #include <cerfcore/peripherals/peripheral_base.h>
+#include <cerfcore/core/callback_list.h>
 
 #include <array>
 #include <cstdint>
+#include <functional>
 
 namespace cerfcore {
 
@@ -34,10 +36,18 @@ public:
 
     void PresetBanks(uint32_t banks);
 
+    static constexpr uint32_t kBank0Dram16 = 0u;
+    static constexpr uint32_t kBank0Dram32 = 1u;
+
+    uint32_t Bank0Conf() const;
+    void     PresetBank0Conf(uint32_t conf);
+    void     RegisterConfig0Listener(std::function<void()> fn);
+
     void SaveState(StateWriter& w) override;
     void RestoreState(StateReader& r) override;
 
 private:
+    void ApplyConfig0();
     void WriteConfig0(uint32_t addr, uint32_t value);
     void WriteConfig3(uint32_t addr, uint32_t value);
     void WriteConfig4(uint32_t addr, uint32_t value);
@@ -48,6 +58,8 @@ private:
     static constexpr uint32_t kCsWindows = 8;
 
     uint32_t cs_ports_[kCsWindows] = {};
+
+    CallbackList<> config0_listeners_;
 
     static constexpr std::array<uint32_t, kRegs> kResetRegs = {1u, 0u, 0xFFu, 0u, 1u << 16};
 

@@ -62,6 +62,7 @@ constexpr char kClampViewport[]            = "clamp_viewport";
 constexpr char kRowBits[]                  = "row_bits";
 constexpr char kColumnBits[]               = "column_bits";
 constexpr char kBankBits[]                 = "bank_bits";
+constexpr char kDataBits[]                 = "data_bits";
 constexpr char kTechnology[]               = "technology";
 constexpr char kChemistry[]                = "chemistry";
 constexpr char kBoardConfigParams[]        = "board_config_params";
@@ -135,6 +136,7 @@ DbPart ParsePart(const json& p) {
     part.row_bits        = OptionalNumber(p, kRowBits);
     part.column_bits     = OptionalNumber(p, kColumnBits);
     part.bank_bits       = OptionalNumber(p, kBankBits);
+    part.data_bits       = OptionalNumber(p, kDataBits);
     part.technology      = p.value(kTechnology, std::string());
     part.clamp_viewport  = p.value(kClampViewport, false);
     part.chemistry       = p.value(kChemistry, std::string());

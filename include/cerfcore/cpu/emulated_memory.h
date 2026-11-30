@@ -55,6 +55,8 @@ public:
 
     uint8_t* TryTranslateRangeUnfenced(uint64_t paddr, uint64_t size, bool write);
 
+    uint8_t* TranslateBacking(uint32_t paddr, uint32_t size, bool write);
+
     uint8_t  ReadByte(uint32_t vaddr);
     uint16_t ReadHalf(uint32_t vaddr);
     uint32_t ReadWord(uint32_t vaddr);
@@ -125,6 +127,7 @@ private:
     Region*  BulkRegionFor(uint32_t vaddr, size_t size, const char* op);
     uint8_t* TranslateUnfenced(uint32_t vaddr);
     Region*  BulkRegion(uint32_t vaddr, size_t size);
+    uint8_t* RangeIn(Region* r, uint64_t paddr, uint64_t size, bool write);
     void     CopyIntoRegion(Region* r, uint32_t vaddr, const void* host_src, size_t size);
     static bool IsFlash(const Region& r);
     static bool InStateImage(const Region& r, bool flash);

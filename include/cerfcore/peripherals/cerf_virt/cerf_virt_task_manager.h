@@ -1,7 +1,9 @@
 #pragma once
 
 #include "../peripheral_base.h"
+#include "cerf_virt_task_manager_regs.h"
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <mutex>
@@ -37,10 +39,11 @@ public:
         std::vector<WinEntry>  wins;
     };
     struct ActionResult {
-        uint32_t ticket;
-        uint32_t code;
-        bool     ok;
-        uint32_t guest_err;
+        uint32_t ticket    = 0;
+        uint32_t code      = 0;
+        bool     ok        = false;
+        uint32_t guest_err = 0;
+        bool     cancelled = false;
     };
 
     bool ShouldRegister() override;
@@ -51,6 +54,10 @@ public:
     uint32_t ReadWord(uint32_t addr) override;
     void     WriteWord(uint32_t addr, uint32_t value) override;
 
+    void SaveState(StateWriter& w) override;
+    void RestoreState(StateReader& r) override;
+
+    bool     Available() const;
     void     RequestProcessList();
     void     RequestWindowList();
     uint32_t RequestKill(uint32_t pid);
@@ -68,11 +75,22 @@ private:
         std::u16string run_text;
     };
 
-    uint32_t EnqueueLocked(uint32_t code, uint32_t pid, std::u16string run_text);
-    void     PublishNextLocked();
-    void     ConsumeResponseLocked();
+    using RecordWords = std::array<uint32_t, sizeof(CerfVirt::TaskManagerProcRecord) / sizeof(uint32_t)>;
+    using RunTextWindow = std::array<char16_t, CerfVirt::kTmRunMaxWchars>;
 
-    std::mutex             mtx_;
+    uint32_t               Enqueue(uint32_t code, uint32_t pid, std::u16string run_text);
+    void                   PublishNextLocked();
+    void                   ConsumeResponseLocked();
+    void                   DropInFlightLocked();
+    void                   CancelQueuedLocked();
+    void                   CancelLocked(uint32_t ticket, uint32_t code);
+    void                   SetGuestReady(bool ready);
+    bool                   ListInFlightLocked() const;
+    std::vector<ProcEntry> ProcRowsLocked() const;
+    std::vector<WinEntry>  WinRowsLocked() const;
+
+    mutable std::mutex     mtx_;
+    bool                   guest_ready_    = false;
     std::deque<PendingCmd> queue_;
     bool                   in_flight_      = false;
     uint32_t               in_flight_code_ = 0;
@@ -90,10 +108,9 @@ private:
     uint32_t resp_count_   = 0;
     uint32_t resp_total_   = 0;
 
-    uint32_t               rec_words_[37] = {};
-    uint32_t               rec_index_     = 0;
-    std::vector<ProcEntry> pending_rows_;
-    std::vector<WinEntry>  pending_wins_;
+    RecordWords              rec_words_{};
+    uint32_t                 rec_index_ = 0;
+    std::vector<RecordWords> pending_records_;
 
     void ConsumeRecordLocked();
 

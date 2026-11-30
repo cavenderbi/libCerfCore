@@ -1,5 +1,4 @@
 #include <cerfcore/peripherals/cerf_virt/cerf_virt_addr_map.h>
-#include "cerf_guest_liveness.h"
 
 #include <cerfcore/peripherals/peripheral_base.h>
 #include "../peripheral_dispatcher.h"
@@ -51,13 +50,6 @@ public:
     FastReadFn  FastReader() override { return &FastReadThunk;  }
     FastWriteFn FastWriter() override { return &FastWriteThunk; }
 
-    void SaveState(StateWriter& w) override {
-        emu_.Get<CerfGuestLiveness>().SaveState(w);
-    }
-    void RestoreState(StateReader& r) override {
-        emu_.Get<CerfGuestLiveness>().RestoreState(r);
-    }
-
 private:
     void LoadBody() {
         const std::string path = emu_.Get<GuestAdditionsBinaries>().BodyPath();
@@ -83,7 +75,6 @@ private:
 
     static uint32_t FastReadThunk(void* ctx, uint32_t off, uint32_t width_bytes) {
         auto* self = static_cast<CerfVirtGuestBody*>(ctx);
-        self->emu_.Get<CerfGuestLiveness>().NotifyBodyFetch();
         if (off < CerfVirt::kGuestBodyHdrSize)
             return (off == 0) ? static_cast<uint32_t>(self->body_.size()) : 0u;
         const size_t boff = off - CerfVirt::kGuestBodyHdrSize;

@@ -1,5 +1,5 @@
 #include <cerfcore/peripherals/cerf_virt/cerf_virt_addr_map.h>
-#include "cerf_virt_folder_share_regs.h"
+#include <cerfcore/peripherals/cerf_virt/cerf_virt_folder_share_regs.h>
 #include "cerf_virt_utf16_window.h"
 #include "folder_share_stage.h"
 #include "folder_share_files.h"
@@ -50,6 +50,7 @@ public:
         emu_.Get<GuestCpuReset>().RegisterResetListener([this](ResetLineKind) {
             if (emu_.Get<GuestCpuReset>().DeliveredResetWasResume()) return;
             result_ = 0;
+            emu_.Get<FolderShareConfig>().SetGuestReady(false);
         });
         emu_.Get<PeripheralDispatcher>().Register(this);
     }
@@ -92,16 +93,21 @@ public:
         switch (off) {
             case kFsServerPbAddr: break;
             case kFsCode:         HandleCode(value); break;
+            case kFsGuestReady:   emu_.Get<FolderShareConfig>().SetGuestReady(value != 0u); break;
             default:              HaltUnsupportedAccess("WriteWord", addr, value);
         }
     }
 
     void SaveState(StateWriter& w) override {
         w.Write("result", result_);
+        w.Write<uint8_t>("guest_ready", emu_.Get<FolderShareConfig>().GuestReady() ? 1u : 0u);
         emu_.Get<FolderShareFiles>().SaveState(w);
     }
     void RestoreState(StateReader& r) override {
+        uint8_t ready = 0;
         r.Read("result", result_);
+        r.Read("guest_ready", ready);
+        emu_.Get<FolderShareConfig>().SetGuestReady(ready != 0u);
         emu_.Get<FolderShareFiles>().RestoreState(r);
         emu_.Get<FolderShareDir>().CloseAll();
     }

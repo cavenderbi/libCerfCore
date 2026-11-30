@@ -13,7 +13,7 @@ public:
     bool ShouldRegister() override;
 
     bool Supported() const;
-    void Request(uint32_t surface_w, uint32_t surface_h);
+    bool Request(uint32_t surface_w, uint32_t surface_h);
 
 private:
     uint32_t last_w_ = 0;

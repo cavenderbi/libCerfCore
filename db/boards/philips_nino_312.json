@@ -2,6 +2,6 @@
   "name": "Philips Nino 312",
   "short_name": "Nino 312",
   "board_family_id": "philips_nino",
-  "support_level": "unknown_partial",
+  "support_level": "bootable_full",
   "board_config": { "ram_v2": { "default": "philips_nino_ram_8mb" } }
 }

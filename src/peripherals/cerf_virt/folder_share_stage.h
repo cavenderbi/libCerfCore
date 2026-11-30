@@ -1,7 +1,7 @@
 #pragma once
 
 #include <cerfcore/core/service.h>
-#include "cerf_virt_folder_share_regs.h"
+#include <cerfcore/peripherals/cerf_virt/cerf_virt_folder_share_regs.h>
 
 #include <cstdint>
 

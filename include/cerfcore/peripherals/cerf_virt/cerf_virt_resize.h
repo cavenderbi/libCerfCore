@@ -23,12 +23,12 @@ public:
     void RestoreState(StateReader& r) override;
 
     void RequestResize(uint32_t w, uint32_t h);
-    bool GuestFixedSize() const;
+    bool GuestReady() const;
 
 private:
-    void SetFixedSize(uint32_t fixed);
+    void SetGuestReady(uint32_t ready);
 
-    std::atomic<uint32_t> fixed_size_{0};
+    std::atomic<uint32_t> guest_ready_{0};
 
     std::atomic<uint32_t> want_w_{0};
     std::atomic<uint32_t> want_h_{0};

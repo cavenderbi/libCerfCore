@@ -13,8 +13,16 @@ REGISTER_SERVICE(FolderShareConfig);
 
 void FolderShareConfig::OnReady() {
     ApplyFromConfig();
-    emu_.Get<DeviceConfigRefresh>().RegisterListener(
-        [this] { ApplyFromConfig(); });
+    emu_.Get<DeviceConfigRefresh>().RegisterListener([this] {
+        {
+            std::lock_guard<std::mutex> lk(ready_mtx_);
+            if (!guest_ready_.load(std::memory_order_relaxed)) {
+                refresh_skipped_ = true;
+                return;
+            }
+        }
+        ApplyFromConfig();
+    });
     emu_.Get<MachineObjectTree>().Add(this);
 }
 
@@ -36,6 +44,22 @@ void FolderShareConfig::ApplyFromConfig() {
         root.c_str(), (int)host_platform::HostPathExists(root), name.c_str());
 
     Set(true, std::move(root), std::move(mount));
+}
+
+void FolderShareConfig::SetGuestReady(bool ready) {
+    bool apply = false;
+    {
+        std::lock_guard<std::mutex> lk(ready_mtx_);
+        if (guest_ready_.load(std::memory_order_relaxed) == ready) return;
+        guest_ready_.store(ready, std::memory_order_release);
+        if (ready) {
+            apply            = refresh_skipped_;
+            refresh_skipped_ = false;
+        }
+    }
+    LOG(GuestAdditions, "[FolderShare] guest file system ready = %u\n", ready ? 1u : 0u);
+    if (apply) ApplyFromConfig();
+    Changed();
 }
 
 void FolderShareConfig::Set(bool enabled, std::string host_root, std::u16string mount_point) {

@@ -3,6 +3,7 @@
 #include <cerfcore/boot/guest_cold_boot.h>
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/core/device_config.h>
+#include <cerfcore/core/log.h>
 #include <cerfcore/host/host_presentation.h>
 #include <cerfcore/peripherals/cerf_virt/cerf_virt_framebuffer.h>
 #include <cerfcore/peripherals/cerf_virt/cerf_virt_resize.h>
@@ -31,6 +32,10 @@ void CerfVirtConfigApply::Apply(GuestReset reset, uint32_t prev_w, uint32_t prev
             return;
         case GuestReset::kNone:
             if (w == prev_w && h == prev_h) return;
+            if (!emu_.Get<CerfVirtResize>().GuestReady()) {
+                LOG(GuestAdditions, "[CerfVirtConfigApply] live resize to %ux%u refused: no guest report\n", w, h);
+                return;
+            }
             if (!emu_.Get<CerfVirtFramebuffer>().FitsPrimary(w, h, "live customization")) return;
             emu_.Get<HostPresentation>().HostModeSet(w, h);
             emu_.Get<CerfVirtResize>().RequestResize(w, h);
