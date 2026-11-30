@@ -1,6 +1,5 @@
 #include "msm8255_smd_packet_channel.h"
 
-#include "msm8255_qmux_peer.h"
 #include "msm8255_smd_stage.h"
 
 #include <cerfcore/boards/board_context.h>
@@ -26,9 +25,10 @@ bool Msm8255SmdPacketChannel::ShouldRegister() {
     return bd && bd->GetSocId() == SocId::Msm8255;
 }
 
-uint32_t Msm8255SmdPacketChannel::Answer(uint32_t port, uint32_t in_pa, uint32_t in_avail,
-                                         uint32_t ring_bytes, uint32_t out_pa,
-                                         uint32_t out_cap, uint32_t& consumed) {
+uint32_t Msm8255SmdPacketChannel::Answer(Msm8255SmdPacketConsumer& consumer, uint32_t in_pa,
+                                         uint32_t in_avail, uint32_t ring_bytes,
+                                         uint32_t out_pa, uint32_t out_cap,
+                                         uint32_t& consumed) {
     consumed = 0u;
     if (in_avail < kSmdPacketHeaderBytes) return 0u;
 
@@ -36,14 +36,6 @@ uint32_t Msm8255SmdPacketChannel::Answer(uint32_t port, uint32_t in_pa, uint32_t
     uint8_t hdr[kSmdPacketHeaderBytes] = {};
     mem.CopyOut(in_pa, hdr, kSmdPacketHeaderBytes);
     const uint32_t len = cerf::le::U32(hdr, 0u);
-    for (uint32_t off = 4u; off < kSmdPacketHeaderBytes; off += 4u) {
-        if (cerf::le::U32(hdr, off) != 0u) {
-            emu_.Get<Fatal>().Die(
-                "msm8255 smd packet channel: smd packet header word +%u carries "
-                "0x%08X, and only zero is modeled", off,
-                cerf::le::U32(hdr, off));
-        }
-    }
     const uint32_t queued_max = ring_bytes - kAppsWriterSlackBytes;
     if (len > queued_max - kSmdPacketHeaderBytes) {
         emu_.Get<Fatal>().Die(
@@ -64,15 +56,15 @@ uint32_t Msm8255SmdPacketChannel::Answer(uint32_t port, uint32_t in_pa, uint32_t
             "and the window at 0x%08X has %u", kSmdPacketHeaderBytes, out_pa,
             out_cap);
     }
-    const uint32_t reply = emu_.Get<Msm8255QmuxPeer>().Answer(
-        port, in_pa + kSmdPacketHeaderBytes, len, out_pa + kSmdPacketHeaderBytes,
-        out_cap - kSmdPacketHeaderBytes);
+    const uint32_t reply = consumer.AnswerPacket(in_pa + kSmdPacketHeaderBytes, len,
+                                                 out_pa + kSmdPacketHeaderBytes,
+                                                 out_cap - kSmdPacketHeaderBytes);
+    consumed = kSmdPacketHeaderBytes + len;
+    if (reply == 0u) return 0u;
 
     uint8_t out_hdr[kSmdPacketHeaderBytes] = {};
     cerf::le::Put32(out_hdr, reply);
     mem.CopyIn(out_pa, out_hdr, kSmdPacketHeaderBytes);
-
-    consumed = kSmdPacketHeaderBytes + len;
     return kSmdPacketHeaderBytes + reply;
 }
 

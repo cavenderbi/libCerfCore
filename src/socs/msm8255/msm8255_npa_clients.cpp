@@ -28,6 +28,24 @@ void Msm8255NpaClients::RegisterResourceDriver(
     drivers_.push_back({std::move(name), std::move(apply_level)});
 }
 
+void Msm8255NpaClients::RegisterPerClientResource(std::string name) {
+    per_client_.push_back(std::move(name));
+}
+
+bool Msm8255NpaClients::PerClient(const std::string& resource) const {
+    for (const std::string& name : per_client_) {
+        if (name == resource) return true;
+    }
+    return false;
+}
+
+bool Msm8255NpaClients::Driven(const std::string& resource) const {
+    for (const ResourceDriver& driver : drivers_) {
+        if (driver.name == resource) return true;
+    }
+    return false;
+}
+
 uint32_t Msm8255NpaClients::NameIndex(const std::string& resource) {
     for (uint32_t i = 0; i < names_.size(); ++i) {
         if (names_[i] == resource) return i;
@@ -55,16 +73,19 @@ uint32_t Msm8255NpaClients::ApplyRequest(uint32_t handle, uint32_t request) {
     }
     self->request = request;
     self->issued  = 1u;
+    if (PerClient(names_[self->name])) {
+        return request;
+    }
 
     for (const Msm8255NpaClient& other : clients_.Clients()) {
         if (other.id == self->id || other.name != self->name || other.issued == 0u) {
             continue;
         }
         emu_.Get<Fatal>().Die(
-            "msm8255 npa clients: client handle %u requests %u of the resource "
-            "client handle %u already requested %u of, and the rule this peer "
-            "would aggregate them by is not modeled",
-            handle, request, other.id, other.request);
+            "msm8255 npa clients: client handle %u requests %u of %s, which client "
+            "handle %u already requested %u of, and the rule this peer would "
+            "aggregate them by is not modeled",
+            handle, request, names_[self->name].c_str(), other.id, other.request);
     }
     for (const ResourceDriver& driver : drivers_) {
         if (driver.name == names_[self->name]) {
@@ -72,6 +93,20 @@ uint32_t Msm8255NpaClients::ApplyRequest(uint32_t handle, uint32_t request) {
         }
     }
     return request;
+}
+
+void Msm8255NpaClients::DestroyClient(uint32_t handle) {
+    const Msm8255NpaClient* self = clients_.Find(handle);
+    if (!self) {
+        emu_.Get<Fatal>().Die(
+            "msm8255 npa clients: the destroy-client call names client handle %u, and this peer has issued %u",
+            handle, clients_.LastId());
+    }
+    if (self->issued != 0u && self->request != 0u && Driven(names_[self->name])) {
+        emu_.Get<Fatal>().Die("msm8255 npa clients: client handle %u of %s is destroyed while it requests %u",
+                              handle, names_[self->name].c_str(), self->request);
+    }
+    clients_.Remove(handle);
 }
 
 void Msm8255NpaClients::SaveState(StateWriter& w) {

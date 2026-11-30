@@ -1,5 +1,6 @@
+#include "msm8255_pmapp_remote_server.h"
+
 #include "msm8255_oncrpc_codec.h"
-#include "msm8255_rpc_server.h"
 #include "msm8255_rpc_server_registry.h"
 #include "msm8255_rpcrouter_wire.h"
 
@@ -44,55 +45,83 @@ constexpr uint32_t kQueryWantDatumOff = kCallArgsOff + 4u;
    zero reply word and maps every PM_ERR_FLAG_* bit to a failure. */
 constexpr uint32_t kErrFlagNone = 0u;
 
-class Msm8255PmappRemoteServer : public Msm8255RpcServer {
-public:
-    using Msm8255RpcServer::Msm8255RpcServer;
+void WriteIds(StateWriter& w, const char* count_name, const char* ids_name, const std::vector<uint32_t>& ids) {
+    w.Write(count_name, static_cast<uint32_t>(ids.size()));
+    w.WriteBytes(ids_name, ids.data(), ids.size() * sizeof(uint32_t));
+}
 
-    bool ShouldRegister() override {
-        auto* bd = emu_.TryGet<BoardContext>();
-        return bd && bd->GetSocId() == SocId::Msm8255;
+void ReadIds(StateReader& r, const char* count_name, const char* ids_name, std::vector<uint32_t>& ids) {
+    uint32_t count = 0u;
+    r.Read(count_name, count);
+    ids.resize(count);
+    r.ReadBytes(ids_name, ids.data(), ids.size() * sizeof(uint32_t));
+}
+
+}
+
+bool Msm8255PmappRemoteServer::ShouldRegister() {
+    auto* bd = emu_.TryGet<BoardContext>();
+    return bd && bd->GetSocId() == SocId::Msm8255;
+}
+
+void Msm8255PmappRemoteServer::OnReady() {
+    emu_.Get<Msm8255RpcServerRegistry>().Register(this);
+    auto& reset = emu_.Get<GuestCpuReset>();
+    reset.RegisterResetListener([this](ResetLineKind) {
+        token_vregs_.clear();
+        reset_off_vregs_.insert(reset_off_vregs_.end(), on_vregs_.begin(), on_vregs_.end());
+        on_vregs_.clear();
+    });
+    reset.RegisterResetReleaseListener([this] {
+        const std::vector<uint32_t> off = std::move(reset_off_vregs_);
+        reset_off_vregs_.clear();
+        for (const uint32_t vreg_id : off) NotifyVreg(vreg_id, false);
+    });
+}
+
+uint32_t Msm8255PmappRemoteServer::ServerProg() const { return kPmappProg; }
+
+uint32_t Msm8255PmappRemoteServer::ServerVers() const { return kPmappVers; }
+
+uint32_t Msm8255PmappRemoteServer::ServerCid() const { return kPmappCid; }
+
+void Msm8255PmappRemoteServer::SaveState(StateWriter& w) {
+    WriteIds(w, "pmapp_token_vreg_count", "pmapp_token_vregs", token_vregs_);
+    WriteIds(w, "pmapp_on_vreg_count", "pmapp_on_vregs", on_vregs_);
+}
+
+void Msm8255PmappRemoteServer::RestoreState(StateReader& r) {
+    ReadIds(r, "pmapp_token_vreg_count", "pmapp_token_vregs", token_vregs_);
+    ReadIds(r, "pmapp_on_vreg_count", "pmapp_on_vregs", on_vregs_);
+}
+
+void Msm8255PmappRemoteServer::AddVregListener(uint32_t vreg_id, VregListener listener) {
+    listeners_.emplace_back(vreg_id, std::move(listener));
+}
+
+bool Msm8255PmappRemoteServer::TokenIssued(uint32_t vreg_id) const {
+    return std::find(token_vregs_.begin(), token_vregs_.end(), vreg_id) != token_vregs_.end();
+}
+
+bool Msm8255PmappRemoteServer::VregOn(uint32_t vreg_id) const {
+    return std::find(on_vregs_.begin(), on_vregs_.end(), vreg_id) != on_vregs_.end();
+}
+
+void Msm8255PmappRemoteServer::SwitchVreg(uint32_t vreg_id, bool on) {
+    if (VregOn(vreg_id) == on) return;
+    if (on) {
+        on_vregs_.push_back(vreg_id);
+    } else {
+        on_vregs_.erase(std::find(on_vregs_.begin(), on_vregs_.end(), vreg_id));
     }
+    NotifyVreg(vreg_id, on);
+}
 
-    void OnReady() override {
-        emu_.Get<Msm8255RpcServerRegistry>().Register(this);
-        emu_.Get<GuestCpuReset>().RegisterResetListener(
-            [this](ResetLineKind) { token_vregs_.clear(); });
+void Msm8255PmappRemoteServer::NotifyVreg(uint32_t vreg_id, bool on) {
+    for (const auto& [id, listener] : listeners_) {
+        if (id == vreg_id) listener(on);
     }
-
-    uint32_t ServerProg() const override { return kPmappProg; }
-    uint32_t ServerVers() const override { return kPmappVers; }
-    uint32_t ServerCid() const override { return kPmappCid; }
-    void ReleaseClient(const Msm8255RpcEndpoint&) override {}
-
-    uint32_t AnswerCall(const uint8_t* payload, uint32_t size, uint32_t out_pa,
-                        uint32_t out_cap, uint32_t self_pid, uint32_t peer_pid,
-                        uint32_t peer_cid) override;
-
-    void SaveState(StateWriter& w) override {
-        w.Write("pmapp_token_vreg_count", static_cast<uint32_t>(token_vregs_.size()));
-        w.WriteBytes("pmapp_token_vregs", token_vregs_.data(),
-                     token_vregs_.size() * sizeof(uint32_t));
-    }
-
-    void RestoreState(StateReader& r) override {
-        uint32_t count = 0u;
-        r.Read("pmapp_token_vreg_count", count);
-        token_vregs_.resize(count);
-        r.ReadBytes("pmapp_token_vregs", token_vregs_.data(),
-                    token_vregs_.size() * sizeof(uint32_t));
-    }
-
-private:
-    static uint32_t TokenFor(uint32_t vreg_id) { return vreg_id + 1u; }
-
-    bool TokenIssued(uint32_t vreg_id) const {
-        return std::find(token_vregs_.begin(), token_vregs_.end(), vreg_id) != token_vregs_.end();
-    }
-
-    void RequireVregSwitchDatum(uint32_t vreg_id, uint32_t datum);
-
-    std::vector<uint32_t> token_vregs_;
-};
+}
 
 void Msm8255PmappRemoteServer::RequireVregSwitchDatum(uint32_t vreg_id, uint32_t datum) {
     if (!TokenIssued(vreg_id) || datum != TokenFor(vreg_id)) {
@@ -115,9 +144,11 @@ uint32_t Msm8255PmappRemoteServer::AnswerCall(const uint8_t* payload, uint32_t s
 
     if (call.proc == kProcVregSwitch) {
         codec.RequireCallBytes(*this, call.proc, size, kSwitchPayloadBytes);
-        codec.RequireBoolean(*this, call.proc, codec.CallWord(call, kSwitchCmdOff));
-        RequireVregSwitchDatum(codec.CallWord(call, kSwitchVregOff),
-                               codec.CallWord(call, kSwitchDatumOff));
+        const uint32_t cmd     = codec.CallWord(call, kSwitchCmdOff);
+        const uint32_t vreg_id = codec.CallWord(call, kSwitchVregOff);
+        codec.RequireBoolean(*this, call.proc, cmd);
+        RequireVregSwitchDatum(vreg_id, codec.CallWord(call, kSwitchDatumOff));
+        SwitchVreg(vreg_id, cmd == kXdrTrue);
         return codec.WriteAcceptedReply(reply, nullptr, kSwitchResultWords);
     }
 
@@ -139,8 +170,6 @@ uint32_t Msm8255PmappRemoteServer::AnswerCall(const uint8_t* payload, uint32_t s
     codec.RequireBoolean(*this, call.proc, want_datum);
     if (want_datum == kXdrTrue && !TokenIssued(vreg_id)) token_vregs_.push_back(vreg_id);
     return codec.WriteOptionalReply(reply, kXdrTrue, want_datum, TokenFor(vreg_id));
-}
-
 }
 
 REGISTER_SERVICE(Msm8255PmappRemoteServer);

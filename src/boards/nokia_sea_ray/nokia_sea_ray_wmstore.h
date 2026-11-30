@@ -19,13 +19,14 @@ public:
 
     bool FindPartition(const char* name, cerf::rom_image_parse::WmstorePartition& out);
 
+    EmmcCardBase& Card();
+
 private:
     struct Store {
         uint64_t base       = 0;
         uint32_t superblock = 0;
     };
 
-    EmmcCardBase&        Card();
     std::vector<uint8_t> ReadSectors(uint64_t first, uint64_t count);
     bool                 StoreAt(uint64_t lba, Store& out);
     bool                 StoreInExtendedChain(uint64_t base, Store& out);

@@ -49,7 +49,6 @@ constexpr uint32_t kClientTypeXtra = 11u;
 
 constexpr uint32_t kEventReg     = 0u;
 constexpr uint32_t kClientOk     = 0u;
-constexpr uint32_t kClientFailed = 1u;
 constexpr uint32_t kRegWords     = 6u;
 
 constexpr uint32_t kXtraCmdAutoParam = 2u;
@@ -143,9 +142,10 @@ uint32_t Msm8255PdapiRemoteServer::Register(uint32_t proc, Msm8255PdapiKind kind
                                             const std::vector<uint32_t>& w,
                                             const Msm8255PdapiCommand& route) {
     RequireWords(proc, w, kRegWords);
-    Msm8255PdapiClient& c = RequireClient(proc, w[0]);
     RequireValue(proc, "registration type", w[3], kEventReg);
-    Msm8255PdapiRegistration& reg = c.regs[static_cast<uint32_t>(kind)];
+    Msm8255PdapiClient* c = emu_.Get<Msm8255PdapiClients>().Find(w[0]);
+    if (!c) return UnissuedClient(proc, w[0]);
+    Msm8255PdapiRegistration& reg = c->regs[static_cast<uint32_t>(kind)];
     reg.set      = 1u;
     reg.data     = w[1];
     reg.callback = w[2];
@@ -210,7 +210,7 @@ uint32_t Msm8255PdapiRemoteServer::AnswerCall(const uint8_t* payload, uint32_t s
         break;
     case kProcClientRelease:
         RequireWords(call.proc, w, 1u);
-        result = clients.Remove(w[0]) ? kClientOk : kClientFailed;
+        result = clients.Remove(w[0]) ? kClientOk : UnissuedClient(call.proc, w[0]);
         LOG(SocModem, "msm8255 pdapi remote server: release of client 0x%08X, answered %u\n", w[0],
             result);
         break;
@@ -222,7 +222,11 @@ uint32_t Msm8255PdapiRemoteServer::AnswerCall(const uint8_t* payload, uint32_t s
     case kProcClientAct:
     case kProcClientDeact:
         RequireWords(call.proc, w, 1u);
-        RequireClient(call.proc, w[0]).active = call.proc == kProcClientAct ? 1u : 0u;
+        if (Msm8255PdapiClient* c = clients.Find(w[0])) {
+            c->active = call.proc == kProcClientAct ? 1u : 0u;
+        } else {
+            result = UnissuedClient(call.proc, w[0]);
+        }
         break;
     case kProcGetPosition:
         RequireAtLeast(call.proc, w, 7u);

@@ -1,6 +1,4 @@
-#include "../../core/board_parts.h"
-#include "../../peripherals/atmel_mxt224e/atmel_mxt224e_part_id.h"
-#include "../../peripherals/atmel_mxt224e/atmel_mxt224e_touchscreen.h"
+#include "../../peripherals/atmel_maxtouch/maxtouch_touchscreen.h"
 
 #include <cerfcore/boards/board_context.h>
 #include <cerfcore/core/cerf_emulator.h>
@@ -24,8 +22,7 @@ public:
     using DeviceButtons::DeviceButtons;
 
     bool ShouldRegister() override {
-        return emu_.Get<BoardContext>().GetBoardFamilyId() == BoardFamilyId::NokiaSeaRay &&
-               emu_.Get<BoardParts>().Has(PartId::AtmelMxt224e);
+        return emu_.Get<BoardContext>().GetBoardFamilyId() == BoardFamilyId::NokiaSeaRay;
     }
 
     std::vector<ButtonSpec> BoardButtons() override {
@@ -35,7 +32,7 @@ public:
             {"search", "Search", Centre(341u, 480u), Centre(kKeyTop, kKeyBottom)},
         };
         return RawTapButtons(kKeys, [this](uint16_t x, uint16_t y) {
-            emu_.Get<AtmelMxt224eTouchscreen>().TapTouchSpace(x, y);
+            emu_.Get<MaxTouchTouchscreen>().TapTouchSpace(x, y);
         });
     }
 };

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <cerfcore/core/service.h>
-#include "../timed_uart_rx_line.h"
+#include "../baud_uart_rx_line.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -16,13 +16,7 @@ class StateWriter;
 
 class Vr4101SiuRxLine : public Service {
 public:
-    struct Timing {
-        uint32_t baud             = 0;
-        uint32_t bits_before_stop = 0;
-        uint32_t frame_bits       = 0;
-
-        bool operator==(const Timing&) const = default;
-    };
+    using Timing = BaudUartRxLine::Timing;
     using LandFn = std::function<void(uint8_t)>;
     using IdleFn = std::function<void()>;
 
@@ -42,16 +36,13 @@ public:
     void Restore(StateReader& r);
 
 private:
-    static TimedUartRxLine::Timing RxTiming(const Timing& t);
-
     void OnHostRequest();
     void OnRate();
     void Land(std::vector<uint8_t>& landed, bool& idle);
     void Finish(const std::vector<uint8_t>& landed, bool idle);
 
     mutable std::mutex mu_;
-    Timing             timing_;
-    TimedUartRxLine    rx_{emu_, "SIU"};
+    BaudUartRxLine     rx_{emu_, "SIU"};
 
     LandFn land_;
     IdleFn on_idle_;

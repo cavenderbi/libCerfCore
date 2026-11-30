@@ -36,6 +36,18 @@ uint32_t ParallelJobs::Lanes() const {
     return static_cast<uint32_t>(threads_.size()) + 1u;
 }
 
+uint32_t ParallelJobs::RowBands(uint32_t rows) const {
+    return std::min(rows, Lanes() * kRowBandsPerLane);
+}
+
+void ParallelJobs::RunRowBands(uint32_t rows, const RowBandJob& job) {
+    const uint32_t bands = RowBands(rows);
+    Run(bands, [&](uint32_t index) {
+        const RowBand band = BandRows(rows, bands, index);
+        job(index, band.begin, band.end);
+    });
+}
+
 std::exception_ptr ParallelJobs::Execute(const Batch& batch, uint32_t index) {
     const Fatal::CatchScope plain;
     return fatal_->RunForWaiter([&batch, index] { (*batch.job)(index); });

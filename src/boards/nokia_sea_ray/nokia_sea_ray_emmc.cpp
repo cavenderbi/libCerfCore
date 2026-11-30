@@ -1,6 +1,8 @@
 #include "../../peripherals/sk_hynix_h26m52002ckr/sk_hynix_h26m52002ckr.h"
 
 #include "../../boot/rom_wmstore_parse.h"
+#include "../../core/board_parts.h"
+#include "../../peripherals/sk_hynix_h26m52002ckr/sk_hynix_h26m52002ckr_part_id.h"
 #include <cerfcore/core/byte_order.h>
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/core/cerf_paths.h>
@@ -48,7 +50,8 @@ public:
 
     bool ShouldRegister() override {
         auto* bd = emu_.TryGet<BoardContext>();
-        return bd && bd->GetBoardFamilyId() == BoardFamilyId::NokiaSeaRay;
+        return bd && bd->GetBoardFamilyId() == BoardFamilyId::NokiaSeaRay &&
+               emu_.Get<BoardParts>().Has(PartId::SkHynixH26m52002ckr);
     }
 
     uint32_t SlotIndex() const override { return kEmmcSlotIndex; }

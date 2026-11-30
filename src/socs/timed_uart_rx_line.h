@@ -42,10 +42,15 @@ public:
     void Stop();
 
     template <typename Land>
+    bool LandDrained(uint64_t now, Land&& land) {
+        return line_.LandDue(now, land) && line_.Idle();
+    }
+
+    template <typename Land>
     bool Settle(uint64_t now, bool wanted, Land&& land) {
-        const bool landed = line_.LandDue(now, land);
+        const bool drained = LandDrained(now, land);
         Arm(now, wanted);
-        return landed;
+        return drained;
     }
 
     void Save(StateWriter& w) const;

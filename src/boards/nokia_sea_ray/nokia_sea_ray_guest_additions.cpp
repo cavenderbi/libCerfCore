@@ -1,7 +1,6 @@
 #include "../../boot/imgfs_stub_injector.h"
 #include "../../boot/imgfs_volume_access.h"
 #include "../../peripherals/mmc/emmc_card_base.h"
-#include "../../peripherals/mmc/mmc_card.h"
 #include "nokia_sea_ray_family_id.h"
 #include "nokia_sea_ray_wmstore.h"
 
@@ -95,7 +94,7 @@ private:
         uint64_t                   bytes_;
     };
 
-    EmmcCardBase& Card() { return static_cast<EmmcCardBase&>(emu_.Get<MmcCard>()); }
+    EmmcCardBase& Card() { return emu_.Get<NokiaSeaRayWmstore>().Card(); }
 };
 
 }

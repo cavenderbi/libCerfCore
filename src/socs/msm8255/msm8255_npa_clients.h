@@ -38,9 +38,11 @@ public:
 
     uint32_t IssueHandle(const std::string& resource);
     uint32_t ApplyRequest(uint32_t handle, uint32_t request);
+    void     DestroyClient(uint32_t handle);
 
     void RegisterResourceDriver(std::string name,
                                 std::function<void(uint32_t)> apply_level);
+    void RegisterPerClientResource(std::string name);
 
     void SaveState(StateWriter& w);
     void RestoreState(StateReader& r);
@@ -52,10 +54,13 @@ private:
     };
 
     uint32_t NameIndex(const std::string& resource);
+    bool     PerClient(const std::string& resource) const;
+    bool     Driven(const std::string& resource) const;
 
     Msm8255RpcClientTable<Msm8255NpaClient> clients_{UINT32_MAX};
     std::vector<std::string>                names_;
     std::vector<ResourceDriver>             drivers_;
+    std::vector<std::string>                per_client_;
 };
 
 }

@@ -29,7 +29,15 @@ constexpr uint32_t kChannelCount = 16u;
 constexpr uint32_t kRegCmdPtr      = 0x000u;
 constexpr uint32_t kRegRslt        = 0x040u;
 constexpr uint32_t kRegFlush0      = 0x080u;
+constexpr uint32_t kRegFlush1      = 0x0C0u;
+constexpr uint32_t kRegFlush2      = 0x100u;
+constexpr uint32_t kRegFlush3      = 0x140u;
+constexpr uint32_t kRegFlush4      = 0x180u;
+constexpr uint32_t kRegFlush5      = 0x1C0u;
 constexpr uint32_t kRegStatus      = 0x200u;
+
+constexpr uint32_t kFlushGraceful = 1u << 31;
+constexpr uint32_t kFlushStateRead = 0u;
 constexpr uint32_t kRegRsltConf    = 0x300u;
 constexpr uint32_t kRegIsr         = 0x380u;
 
@@ -89,6 +97,7 @@ public:
         if (reg == kRegStatus)   return StatusLocked(ch);
         if (reg == kRegRslt)     return PopResultLocked(ch);
         if (reg == kRegRsltConf) return chans_[ch].rslt_conf;
+        if (IsFlushStateReg(reg)) return kFlushStateRead;
         HaltUnsupportedAccess("ReadWord", addr, 0);
     }
 
@@ -106,7 +115,7 @@ public:
             return;
         }
         if (reg == kRegFlush0) {
-            if (value != 0u) {
+            if (value != 0u && value != kFlushGraceful) {
                 emu_.Get<Fatal>().Die(
                     "msm8255 dmov: channel %u took a flush of type 0x%08X, and "
                     "how this flush type changes what the engine does to the "
@@ -121,6 +130,7 @@ public:
             c.cmd_ptr    = 0u;
             c.crci       = 0u;
             c.await_crci = 0u;
+            c.cursor     = Msm8255AdmCursor{};
             if ((c.rslt_conf & kRsltConfForceFlushRslt) == 0u) {
                 emu_.Get<Fatal>().Die(
                     "msm8255 dmov: channel %u took a flush with FORCE_FLUSH_RSLT "
@@ -142,30 +152,7 @@ public:
     void RestoreState(StateReader& r) override {
         std::lock_guard<std::mutex> g(lock_);
         StateReadField field(r);
-        for (Channel& c : chans_) {
-            Channel::Visit(c, field);
-            if (c.count > kRsltFifoDepth || c.head >= kRsltFifoDepth) {
-                r.Reject(
-                    "msm8255 dmov: restored channel result fifo carries count %u "
-                    "head %u past its depth %u", c.count, c.head, kRsltFifoDepth);
-            }
-            if (c.crci != 0u &&
-                !emu_.Get<Msm8255CrciBus>().Declared(c.crci)) {
-                r.Reject(
-                    "msm8255 dmov: restored channel is paced on crci %u, and no "
-                    "modeled peripheral drives that line", c.crci);
-            }
-            if (c.await_crci != 0u && c.await_crci != c.crci) {
-                r.Reject(
-                    "msm8255 dmov: restored channel waits on crci %u while it "
-                    "is paced on crci %u", c.await_crci, c.crci);
-            }
-            if (c.in_flight &&
-                !emu_.Get<Msm8255AdmCommandList>().IsModeledCmdPtr(c.cmd_ptr)) {
-                r.Reject("msm8255 dmov: restored in-flight command pointer 0x%08X "
-                         "is not a modeled type 0 pointer list", c.cmd_ptr);
-            }
-        }
+        for (Channel& c : chans_) Channel::Visit(c, field);
     }
 
     void PostRestore() override {
@@ -191,6 +178,7 @@ private:
         uint8_t  pad[3]    = {};
         uint32_t crci       = 0u;
         uint32_t await_crci = 0u;
+        Msm8255AdmCursor cursor;
 
         template <typename F>
         static constexpr void Visit(Channel& c, F& field) {
@@ -203,17 +191,24 @@ private:
             field.Skip(c.pad);
             field("crci", c.crci);
             field("await_crci", c.await_crci);
+            field("cursor_list", c.cursor.list);
+            field("cursor_cmd", c.cursor.cmd);
+            field("cursor_row", c.cursor.row);
         }
     };
 
     static uint32_t RegOf(uint32_t off) { return off & ~0x3Cu; }
 
+    static bool IsFlushStateReg(uint32_t reg) {
+        return reg == kRegFlush0 || reg == kRegFlush1 || reg == kRegFlush2 || reg == kRegFlush3 ||
+               reg == kRegFlush4 || reg == kRegFlush5;
+    }
+
     static uint32_t ChannelOf(uint32_t off) {
         if ((off & 3u) != 0u) return kChannelCount;
         const uint32_t ch = (off & 0x3Cu) / 4u;
         const uint32_t reg = RegOf(off);
-        const bool known = reg == kRegCmdPtr || reg == kRegRslt ||
-                           reg == kRegFlush0 ||
+        const bool known = reg == kRegCmdPtr || reg == kRegRslt || IsFlushStateReg(reg) ||
                            reg == kRegStatus || reg == kRegRsltConf;
         return known ? ch : kChannelCount;
     }
@@ -272,7 +267,8 @@ private:
     void StartTransfer(uint32_t ch, uint32_t value) {
         auto& list = emu_.Get<Msm8255AdmCommandList>();
         list.RequireModeledCmdPtr(value);
-        const uint32_t crci = list.FirstCrci(value);
+        const uint32_t         crci   = list.FirstCrci(value);
+        const Msm8255AdmCursor cursor = list.Start(value);
         std::lock_guard<std::mutex> g(lock_);
         Channel& c = chans_[ch];
         if (c.in_flight) {
@@ -284,6 +280,7 @@ private:
         c.cmd_ptr   = value;
         c.in_flight = true;
         c.crci      = crci;
+        c.cursor    = cursor;
         auto& lines = emu_.Get<Msm8255CrciBus>();
         if (crci != 0u && !lines.Declared(crci)) {
             emu_.Get<Fatal>().Die(
@@ -317,28 +314,31 @@ private:
 
     void CompleteDue() {
         for (uint32_t ch = 0; ch < kChannelCount; ++ch) {
-            uint32_t value;
-            uint32_t crci;
+            Msm8255AdmCursor cursor;
+            uint32_t         crci;
             {
                 std::lock_guard<std::mutex> g(lock_);
                 if (!chans_[ch].in_flight) continue;
                 if (chans_[ch].await_crci != 0u) continue;
-                value = chans_[ch].cmd_ptr;
-                crci  = chans_[ch].crci;
+                cursor = chans_[ch].cursor;
+                crci   = chans_[ch].crci;
             }
-            RunTransfer(ch, value, crci);
+            const bool done = emu_.Get<Msm8255AdmCommandList>().Run(cursor, crci);
             std::lock_guard<std::mutex> g(lock_);
-            chans_[ch].in_flight  = false;
-            chans_[ch].cmd_ptr    = 0u;
-            chans_[ch].crci       = 0u;
-            chans_[ch].await_crci = 0u;
+            Channel& c = chans_[ch];
+            if (!c.in_flight) continue;
+            if (!done) {
+                c.cursor     = cursor;
+                c.await_crci = crci;
+                continue;
+            }
+            c.in_flight  = false;
+            c.cmd_ptr    = 0u;
+            c.crci       = 0u;
+            c.await_crci = 0u;
+            c.cursor     = Msm8255AdmCursor{};
+            PushResultLocked(ch, kRsltValid | kRsltDone);
         }
-    }
-
-    void RunTransfer(uint32_t ch, uint32_t value, uint32_t crci) {
-        emu_.Get<Msm8255AdmCommandList>().Run(value, crci);
-        std::lock_guard<std::mutex> g(lock_);
-        PushResultLocked(ch, kRsltValid | kRsltDone);
     }
 
     void ResetState() {

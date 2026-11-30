@@ -1,7 +1,8 @@
 #include "../../peripherals/akm_ak8975/akm_ak8975.h"
-#include "../../peripherals/atmel_mxt224e/atmel_mxt224e.h"
+#include "../../peripherals/atmel_maxtouch/maxtouch_controller.h"
 #include "../../peripherals/avago_qpds_t900/avago_qpds_t900.h"
 #include "../../peripherals/kionix_kxtf9/kionix_kxtf9.h"
+#include "../../peripherals/national_semiconductor_lm3555/national_semiconductor_lm3555.h"
 #include "../../peripherals/ti_bq27520/ti_bq27520.h"
 #include "../../peripherals/ti_bq27520/ti_bq27520_monitor.h"
 #include "../../peripherals/smia_camera_sensor/smia_camera_sensor.h"
@@ -44,10 +45,11 @@ public:
         auto& gauge   = emu_.Get<TiBq27520>();
         auto& sensor  = emu_.Get<AvagoQpdsT900>();
         auto& compass = emu_.Get<AkmAk8975>();
-        auto& touch   = emu_.Get<AtmelMxt224e>();
+        auto& touch   = emu_.Get<MaxTouchController>();
         auto& accel   = emu_.Get<KionixKxtf9>();
         i2c1_bus_     = {&gauge, &sensor, &compass, &touch, &accel};
-        qup_bus_      = {&emu_.Get<SmiaCameraSensor>(), &emu_.Get<NokiaSeaRayLensDriver>()};
+        qup_bus_      = {&emu_.Get<SmiaCameraSensor>(), &emu_.Get<NokiaSeaRayLensDriver>(),
+                         &emu_.Get<NationalSemiconductorLm3555>()};
         const uint32_t chg_pin = emu_.Get<NokiaSeaRayHwRevisionStraps>().Revision() < kTouchChgRevision
                                      ? kTouchChgPinEarly
                                      : kTouchChgPin;
@@ -58,7 +60,7 @@ public:
             const bool asserted = level == Msm8255GpioOutput::kLow;
             LOG(Periph, "touch controller: reset line %s by gpio %u\n", asserted ? "asserted" : "released",
                 kTouchResetPin);
-            emu_.Get<AtmelMxt224e>().SetResetLine(asserted);
+            emu_.Get<MaxTouchController>().SetResetLine(asserted);
         });
         emu_.Get<TiBq27520Monitor>().AddSocIntListener([this](bool level) {
             emu_.Get<Msm8255GpioBus>().SetInputPin(kGaugeSocIntPin, level);
@@ -73,7 +75,7 @@ public:
             emu_.Get<AvagoQpdsT900>().PowerOn();
             emu_.Get<AkmAk8975>().PowerOn();
             emu_.Get<KionixKxtf9>().PowerOn();
-            emu_.Get<AtmelMxt224e>().PowerOn();
+            emu_.Get<MaxTouchController>().PowerOn();
             emu_.Get<SmiaCameraSensor>().PowerOn();
             emu_.Get<NokiaSeaRayLensDriver>().PowerOn();
         });
@@ -87,7 +89,7 @@ public:
 
 private:
     std::array<I2cSlave*, 5> i2c1_bus_{};
-    std::array<I2cSlave*, 2> qup_bus_{};
+    std::array<I2cSlave*, 3> qup_bus_{};
 };
 
 }

@@ -11,6 +11,8 @@ namespace cerfcore {
 class StateReader;
 class StateWriter;
 
+inline constexpr uint32_t kRpcUnissuedClientStatus = 1u;
+
 class Msm8255RpcServer : public Service {
 public:
     using Service::Service;
@@ -29,6 +31,12 @@ public:
     virtual void ReleaseClient(const Msm8255RpcEndpoint& client) = 0;
 
     virtual bool CallbackClientCid(uint32_t& cid) const;
+    virtual bool SecondServerVers(uint32_t& vers) const;
+    bool         ServesVers(uint32_t vers) const;
+
+protected:
+    uint32_t UnissuedClient(uint32_t proc, uint32_t client,
+                            uint32_t status = kRpcUnissuedClientStatus) const;
 };
 
 }

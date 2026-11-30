@@ -1,6 +1,7 @@
 #pragma once
 
 #include "msm8255_rpc_client_table.h"
+#include "msm8255_smd_packet_channel.h"
 
 #include <cerfcore/core/service.h>
 
@@ -78,6 +79,18 @@ private:
     Msm8255RpcClientTable<Msm8255QmiClient> clients_{kQmiBroadcastClient - 1u};
     Msm8255QmuxPort                         ports_[kMsm8255QmuxPortCount] = {};
     std::vector<Msm8255QmiService*>         services_;
+};
+
+class Msm8255QmuxPortPackets final : public Msm8255SmdPacketConsumer {
+public:
+    Msm8255QmuxPortPackets(Msm8255QmuxPeer& qmux, uint32_t port) : qmux_(qmux), port_(port) {}
+
+    uint32_t AnswerPacket(uint32_t in_pa, uint32_t len, uint32_t out_pa,
+                          uint32_t out_cap) override;
+
+private:
+    Msm8255QmuxPeer& qmux_;
+    uint32_t         port_;
 };
 
 }

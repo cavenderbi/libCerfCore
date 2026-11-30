@@ -33,6 +33,7 @@ constexpr uint32_t kProcSelSdc1Clk     = 16u;
 constexpr uint32_t kProcSelSdc2Clk     = 17u;
 constexpr uint32_t kProcSelSdc3Clk     = 18u;
 constexpr uint32_t kProcSelSdc4Clk     = 19u;
+constexpr uint32_t kProcSelUart1dmClk  = 20u;
 constexpr uint32_t kProcConfigMdhClk   = 24u;
 constexpr uint32_t kProcGetClkFreqKhz  = 28u;
 constexpr uint32_t kProcSelVfeClk      = 30u;
@@ -41,6 +42,8 @@ constexpr uint32_t kProcRailDisable    = 33u;
 constexpr uint32_t kProcRailEnable     = 34u;
 constexpr uint32_t kProcSelRailControl = 40u;
 constexpr uint32_t kProcSelClkFreqHz   = 42u;
+constexpr uint32_t kProcLocalClockRailEnable  = 43u;
+constexpr uint32_t kProcLocalClockRailDisable = 44u;
 
 constexpr uint32_t kRailControlPayloadBytes = kPacmarkBytes + kCallArgsOff + 8u;
 
@@ -48,6 +51,7 @@ constexpr uint32_t kSdcClkSelValues[] = {0u, 6u, 7u, 9u};
 
 constexpr uint32_t kSdcClkSelCount =
     sizeof(kSdcClkSelValues) / sizeof(kSdcClkSelValues[0]);
+
 
 constexpr uint32_t kVfeClkSrcValues[] = {1u};
 
@@ -157,13 +161,15 @@ uint32_t Msm8255ClkregimRemoteServer::AnswerCall(
     const Msm8255OncrpcRoute reply{out_pa, out_cap, self_pid, kClkCid, peer_pid, peer_cid, call.xid};
 
     if (call.proc == kProcClockEnable || call.proc == kProcClockDisable ||
-        call.proc == kProcRailEnable || call.proc == kProcRailDisable) {
+        call.proc == kProcRailEnable || call.proc == kProcRailDisable ||
+        call.proc == kProcLocalClockRailEnable || call.proc == kProcLocalClockRailDisable) {
         codec.RequireCallBytes(*this, call.proc, size, kClockPayloadBytes);
         const uint32_t arg = codec.CallWord(call, kArg0Off);
-        const bool by_rail = call.proc == kProcRailEnable ||
-                             call.proc == kProcRailDisable;
+        const bool by_rail = call.proc != kProcClockEnable &&
+                             call.proc != kProcClockDisable;
         const bool on      = call.proc == kProcClockEnable ||
-                             call.proc == kProcRailEnable;
+                             call.proc == kProcRailEnable ||
+                             call.proc == kProcLocalClockRailEnable;
         emu_.Get<Msm8255ClockEnables>().Record(CheckedClock(by_rail ? RailClock(arg) : arg), on);
         return codec.WriteAcceptedReply(reply, nullptr, kClockResultWords);
     }
@@ -178,6 +184,12 @@ uint32_t Msm8255ClkregimRemoteServer::AnswerCall(
         call.proc == kProcSelSdc3Clk || call.proc == kProcSelSdc4Clk) {
         codec.RequireCallBytes(*this, call.proc, size, kClockPayloadBytes);
         CheckedSelection("sdc clock", kSdcClkSelValues, kSdcClkSelCount, codec.CallWord(call, kArg0Off));
+        return codec.WriteAcceptedReply(reply, nullptr, kClockResultWords);
+    }
+
+    if (call.proc == kProcSelUart1dmClk) {
+        codec.RequireCallBytes(*this, call.proc, size, kClockPayloadBytes);
+        emu_.Get<Msm8255ClockRates>().SelectUart1dmClock(codec.CallWord(call, kArg0Off));
         return codec.WriteAcceptedReply(reply, nullptr, kClockResultWords);
     }
 

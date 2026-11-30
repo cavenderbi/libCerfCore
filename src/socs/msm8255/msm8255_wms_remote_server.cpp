@@ -34,6 +34,8 @@ constexpr uint32_t kProcRegisterBcMmCallback = 11u;
 constexpr uint32_t kProcSetRoutes            = 15u;
 constexpr uint32_t kProcFlagsCommand21       = 21u;
 constexpr uint32_t kProcSetMemoryFull        = 22u;
+constexpr uint32_t kProcSetLinkControl       = 28u;
+constexpr uint32_t kProcMsgSend              = 32u;
 constexpr uint32_t kProcRegisterMsgCallback  = 80u;
 constexpr uint32_t kProcRegisterCfgCallback  = 84u;
 constexpr uint32_t kProcClientInit           = 85u;
@@ -46,8 +48,9 @@ constexpr uint32_t kNotifyCustomFilter      = 3u;
 constexpr uint32_t kSetMemoryFullCmd        = 0u;
 constexpr uint32_t kCmdErrNone              = 0u;
 
-constexpr uint32_t kWmsOk      = 0u;
-constexpr uint32_t kClientMax  = 0xFFu;
+constexpr uint32_t kWmsOk             = 0u;
+constexpr uint32_t kSendRefusedStatus = 2u;
+constexpr uint32_t kClientMax         = 0xFFu;
 constexpr uint32_t kRouteWords = 25u;
 
 struct WmsClient {
@@ -125,25 +128,30 @@ uint32_t Msm8255WmsRemoteServer::AnswerCall(const uint8_t* payload, uint32_t siz
                                    call.xid};
     const Msm8255RpcEndpoint source{peer_pid, peer_cid};
 
+    uint32_t status = kWmsOk;
     switch (call.proc) {
     case kProcClientInit:
         return AnswerClientInit(call, w, reply);
     case kProcRegisterMsgCallback:
         codec.RequireArgWords(*this, call.proc, w, 4u);
-        RequireClient(call.proc, w[0]);
+        if (!clients_.Find(w[0])) status = UnissuedClient(call.proc, w[0]);
         break;
     case kProcRegisterCfgCallback: {
         codec.RequireArgWords(*this, call.proc, w, 4u);
-        WmsClient& c = RequireClient(call.proc, w[0]);
         if (w[1] != kNotifyCustomFilter) {
             emu_.Get<Fatal>().Die(
                 "msm8255 wms remote server: client %u config registration with notify type %u",
                 w[0], w[1]);
         }
-        c.cfg_mask = w[2];
-        c.cfg_cb   = w[3];
-        c.self_pid = self_pid;
-        c.dest     = source;
+        WmsClient* c = clients_.Find(w[0]);
+        if (!c) {
+            status = UnissuedClient(call.proc, w[0]);
+            break;
+        }
+        c->cfg_mask = w[2];
+        c->cfg_cb   = w[3];
+        c->self_pid = self_pid;
+        c->dest     = source;
         break;
     }
     case kProcSetMemoryFull:
@@ -152,17 +160,33 @@ uint32_t Msm8255WmsRemoteServer::AnswerCall(const uint8_t* payload, uint32_t siz
         codec.RequireBoolean(*this, call.proc, w[3]);
         QueueSetMemoryFull(w, self_pid, source);
         break;
+    case kProcSetLinkControl:
+        codec.RequireArgWords(*this, call.proc, w, 5u);
+        RequireClient(call.proc, w[0]);
+        codec.RequireNoCallback(*this, call.proc, w[1]);
+        break;
+    case kProcMsgSend:
+        codec.RequireArgWordsAtLeast(*this, call.proc, w, 5u);
+        RequireClient(call.proc, w[0]);
+        codec.RequireBoolean(*this, call.proc, w[4]);
+        LOG(SocModem, "msm8255 wms remote server: client %u message send refused, no cellular network\n",
+            w[0]);
+        status = kSendRefusedStatus;
+        break;
     case kProcRegisterBcMmCallback:
         codec.RequireArgWords(*this, call.proc, w, 2u);
-        RequireClient(call.proc, w[0]);
+        if (!clients_.Find(w[0])) status = UnissuedClient(call.proc, w[0]);
         break;
     case kProcClientCall4:
         codec.RequireArgWords(*this, call.proc, w, 1u);
-        RequireClient(call.proc, w[0]);
+        if (!clients_.Find(w[0])) status = UnissuedClient(call.proc, w[0]);
         break;
     case kProcClientRelease: {
         codec.RequireArgWords(*this, call.proc, w, 1u);
-        RequireClient(call.proc, w[0]);
+        if (!clients_.Find(w[0])) {
+            status = UnissuedClient(call.proc, w[0]);
+            break;
+        }
         emu_.Get<Msm8255ModemCallbacks>().CancelUnsentOf(kWmsCbProg, w[0]);
         clients_.Remove(w[0]);
         LOG(SocModem, "msm8255 wms remote server: client %u released\n", w[0]);
@@ -189,7 +213,7 @@ uint32_t Msm8255WmsRemoteServer::AnswerCall(const uint8_t* payload, uint32_t siz
     default:
         emu_.Get<Fatal>().Die("msm8255 wms remote server: procedure %u is not modeled", call.proc);
     }
-    const uint32_t results[1] = {kWmsOk};
+    const uint32_t results[1] = {status};
     return codec.WriteAcceptedReply(reply, results, 1u);
 }
 

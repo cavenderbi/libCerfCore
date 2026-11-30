@@ -27,6 +27,8 @@ public:
 
     void PowerDown() override { emu_.Get<Pm8058Power>().PowerOff(); }
 
+    void ResetChip() override { emu_.Get<Pm8058Power>().Restart(); }
+
     void ConfigurePowerKeyReset(uint32_t hold_ms, bool power_off) override {
         emu_.Get<Pm8058PowerKey>().ConfigureHardReset(hold_ms, power_off);
     }

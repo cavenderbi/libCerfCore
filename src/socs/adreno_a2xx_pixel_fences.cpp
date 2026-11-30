@@ -34,7 +34,8 @@ void AdrenoA2xxPixelFences::CollectTarget(const AdrenoA2xxPrimitiveJob& job, con
     if ((t.gmem && !t.resolve) || t.depth_only) return;
     if (t.tiled) {
         const AdrenoA2xxByteRange rows = AdrenoA2xxTiledRows(t.target_base, t.target_pitch, t.bytes,
-                                                             uint32_t(t.top), uint32_t(t.bottom));
+                                                             uint32_t(t.top) + t.offset_y,
+                                                             uint32_t(t.bottom) + t.offset_y);
         memory_->CollectPages(rows.begin, rows.end - rows.begin, true, job.mmu, writes, reads);
         return;
     }

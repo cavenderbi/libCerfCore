@@ -20,7 +20,6 @@ namespace cerfcore {
 namespace {
 
 constexpr uint64_t kBandedPixels = 256u;
-constexpr uint32_t kBandsPerLane = 4u;
 
 }
 
@@ -104,7 +103,7 @@ bool AdrenoA2xxPixelStage::SetupTriangle() {
     first_row_ = t.top & ~1;
     quad_rows_ = uint32_t(t.bottom - first_row_ + 1) / 2u;
     bands_ = uint64_t(t.right - t.left) * uint64_t(t.bottom - t.top) < kBandedPixels ? 1u :
-        (std::min)(quad_rows_, workers_->Lanes() * kBandsPerLane);
+        workers_->RowBands(quad_rows_);
     if (band_pixels_.size() < bands_) band_pixels_.resize(bands_);
     if (band_fragments_.size() < bands_) band_fragments_.resize(bands_);
     if (band_texels_.size() < bands_) band_texels_.resize(bands_);
@@ -175,6 +174,7 @@ void AdrenoA2xxPixelStage::Band(uint32_t index) {
             uint32_t((std::max)(t.scissor_bottom,t.scissor_top + 1)));
     rows.copy = &*t.copy;
     rows.target = target;
+    rows.tiled = tiled;
     rows.target_base = target_base;
     rows.target_pitch = target_pitch;
     rows.offset_x = offset_x;
@@ -248,8 +248,9 @@ void AdrenoA2xxPixelStage::Band(uint32_t index) {
     auto& out = band_pixels_[index];
     out.size = 0;
     out.written = 0;
-    const int row_begin = first_row + int(uint64_t(quad_rows) * index / bands) * 2;
-    const int row_end = first_row + int(uint64_t(quad_rows) * (index + 1u) / bands) * 2;
+    const ParallelJobs::RowBand quad_band = ParallelJobs::BandRows(quad_rows, bands, index);
+    const int row_begin = first_row + int(quad_band.begin) * 2;
+    const int row_end = first_row + int(quad_band.end) * 2;
     auto& targets = band_targets_[index];
     targets.Reset();
     if (resolve || depth_only) {

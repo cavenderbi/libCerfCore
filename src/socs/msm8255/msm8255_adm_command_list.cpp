@@ -7,6 +7,7 @@
 #include "../../cpu/physical_bus.h"
 #include "../../peripherals/peripheral_dispatcher.h"
 #include "msm8255_crci_bus.h"
+#include "msm8255_reg_fields.h"
 
 namespace cerfcore {
 
@@ -64,17 +65,29 @@ uint32_t Msm8255AdmCommandList::FirstCrci(uint32_t value) {
     return CrciOf(BusRead((entry & kPtrAddrMask) << 3));
 }
 
-void Msm8255AdmCommandList::Run(uint32_t value, uint32_t crci) {
-    uint32_t list = (value & kPtrAddrMask) << 3;
+Msm8255AdmCursor Msm8255AdmCommandList::Start(uint32_t value) {
+    Msm8255AdmCursor cursor;
+    cursor.list = (value & kPtrAddrMask) << 3;
+    cursor.cmd  = (ReadPointerEntry(cursor.list) & kPtrAddrMask) << 3;
+    return cursor;
+}
+
+bool Msm8255AdmCommandList::Run(Msm8255AdmCursor& cursor, uint32_t crci) {
     for (uint32_t i = 0; i < kMaxPointers; ++i) {
-        const uint32_t entry = ReadPointerEntry(list);
-        RunCommandArray((entry & kPtrAddrMask) << 3, crci);
-        if ((entry & kPtrLast) != 0u) return;
-        list += 4u;
+        const uint32_t entry = ReadPointerEntry(cursor.list);
+        if (!RunCommandArray(cursor, crci)) return false;
+        if ((entry & kPtrLast) != 0u) return true;
+        cursor.list += 4u;
+        cursor.cmd = (ReadPointerEntry(cursor.list) & kPtrAddrMask) << 3;
+        cursor.row = 0u;
     }
     emu_.Get<Fatal>().Die(
         "msm8255 dmov: pointer list passed %u entries with no last-pointer "
         "marker", kMaxPointers);
+}
+
+bool Msm8255AdmCommandList::Paused(uint32_t crci) {
+    return crci != 0u && !emu_.Get<Msm8255CrciBus>().LevelHigh(crci);
 }
 
 uint32_t Msm8255AdmCommandList::BusRead(uint32_t pa) {
@@ -144,29 +157,9 @@ void Msm8255AdmCommandList::Move(uint32_t src, uint32_t dst, uint32_t len,
     }
 }
 
-void Msm8255AdmCommandList::MoveBox(uint32_t src, uint32_t dst,
-                                    uint32_t len_word, uint32_t rows_word,
-                                    uint32_t off_word, uint32_t pa,
-                                    uint32_t crci) {
-    const uint32_t src_len  = len_word >> 16;
-    const uint32_t dst_len  = len_word & 0xFFFFu;
-    const uint32_t src_rows = rows_word >> 16;
-    const uint32_t dst_rows = rows_word & 0xFFFFu;
-    if (src_len != dst_len || src_rows != dst_rows) {
-        emu_.Get<Fatal>().Die(
-            "msm8255 dmov: box command at 0x%08X carries unequal source and "
-            "destination geometry (len 0x%08X rows 0x%08X), and the re-blocking "
-            "this engine performs is not modeled", pa, len_word, rows_word);
-    }
-    const uint32_t src_off = off_word >> 16;
-    const uint32_t dst_off = off_word & 0xFFFFu;
-    for (uint32_t row = 0; row < src_rows; ++row) {
-        Move(src + src_off * row, dst + dst_off * row, src_len, crci);
-    }
-}
-
-void Msm8255AdmCommandList::RunCommandArray(uint32_t pa, uint32_t crci) {
+bool Msm8255AdmCommandList::RunCommandArray(Msm8255AdmCursor& cursor, uint32_t crci) {
     for (uint32_t i = 0; i < kMaxCommands; ++i) {
+        const uint32_t pa   = cursor.cmd;
         const uint32_t cmd  = BusRead(pa);
         const uint32_t mode = cmd & kCmdModeMask;
         if (mode != kCmdModeSingle && mode != kCmdModeBox) {
@@ -190,14 +183,30 @@ void Msm8255AdmCommandList::RunCommandArray(uint32_t pa, uint32_t crci) {
         const uint32_t src = BusRead(pa + 4u);
         const uint32_t dst = BusRead(pa + 8u);
         if (mode == kCmdModeBox) {
-            MoveBox(src, dst, BusRead(pa + 12u), BusRead(pa + 16u),
-                    BusRead(pa + 20u), pa, crci);
-            pa += 24u;
+            const uint32_t len_word  = BusRead(pa + 12u);
+            const uint32_t rows_word = BusRead(pa + 16u);
+            const uint32_t off_word  = BusRead(pa + 20u);
+            const uint32_t src_len   = msm8255_reg_fields::High(len_word);
+            const uint32_t src_rows  = msm8255_reg_fields::High(rows_word);
+            if (src_len != msm8255_reg_fields::Low(len_word) || src_rows != msm8255_reg_fields::Low(rows_word)) {
+                emu_.Get<Fatal>().Die(
+                    "msm8255 dmov: box command at 0x%08X carries unequal source and "
+                    "destination geometry (len 0x%08X rows 0x%08X), and the re-blocking "
+                    "this engine performs is not modeled", pa, len_word, rows_word);
+            }
+            for (; cursor.row < src_rows; ++cursor.row) {
+                if (Paused(crci)) return false;
+                Move(src + msm8255_reg_fields::High(off_word) * cursor.row,
+                     dst + msm8255_reg_fields::Low(off_word) * cursor.row, src_len, crci);
+            }
+            cursor.row = 0u;
+            cursor.cmd += 24u;
         } else {
+            if (Paused(crci)) return false;
             Move(src, dst, BusRead(pa + 12u), crci);
-            pa += 16u;
+            cursor.cmd += 16u;
         }
-        if ((cmd & kCmdLast) != 0u) return;
+        if ((cmd & kCmdLast) != 0u) return true;
     }
     emu_.Get<Fatal>().Die(
         "msm8255 dmov: command array passed %u entries with no last-command "

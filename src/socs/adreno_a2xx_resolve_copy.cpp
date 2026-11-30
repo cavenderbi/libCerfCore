@@ -27,7 +27,6 @@ AdrenoA2xxResolveCopy::Fault AdrenoA2xxResolveCopy::Check() const {
         return {"resolve 16-bit depth clear mask", control_};
     if (ClearsDepth() && clear_mask == 0u) return {"resolve depth clear without a byte mask", control_};
     if (dest_info_ & 7u) return {"resolve destination endian", dest_info_};
-    if (!(dest_info_ & 8u)) return {"resolve tiled destination", dest_info_};
     if (((dest_info_ >> 4) & 15u) != (source_info_ & 15u)) return {"resolve format conversion", dest_info_};
     if (((dest_info_ >> 8) & 3u) > 1u) return {"resolve destination swap", dest_info_};
     if (((source_info_ >> 9) & 3u) > 1u) return {"resolve source swap", source_info_};

@@ -9,6 +9,8 @@
 #include <cerfcore/socs/guest_cpu_reset.h>
 #include <cerfcore/state/state_stream.h>
 
+#include <utility>
+
 namespace cerfcore {
 
 namespace {
@@ -67,6 +69,25 @@ constexpr uint32_t kVpeClock = 189u;
 constexpr uint32_t kVpeRatesHz[] = {24576000u, 30720000u, 61440000u, 81920000u,
                                     122880000u, 147456000u, 153600000u};
 
+constexpr uint32_t kCsiRatesHz[] = {0u, 153600000u, 192000000u, 384000000u};
+
+constexpr uint32_t kVcodecClock = 92u;
+
+constexpr uint32_t kVcodecRatesHz[] = {24576000u,  30720000u,  61440000u,  81920000u,
+                                       122880000u, 147456000u, 153600000u, 170667000u};
+
+constexpr uint32_t kRotatorClock = 125u;
+
+struct UartClockSelection {
+    uint32_t selection;
+    uint32_t hz;
+};
+
+constexpr UartClockSelection kUart1dmSelections[] = {
+    {1u, 7372800u},   {2u, 14745600u},  {3u, 16000000u},  {5u, 24000000u},
+    {6u, 32000000u},  {7u, 40000000u},  {8u, 48000000u},  {10u, 51200000u},
+    {12u, 56000000u}, {13u, 58982400u}, {14u, 64000000u}};
+
 struct RatedClock {
     uint32_t        clock;
     const uint32_t* rates;
@@ -80,7 +101,8 @@ constexpr RatedClock Rated(uint32_t clock, const uint32_t (&rates)[N]) {
 
 constexpr RatedClock kRatedClocks[] = {Rated(kMdpCoreClock, kMdpCoreRatesHz), Rated(kGrp3dClock, kGrpRatesHz),
                                        Rated(kMsm8255CameraClock, kCameraRatesHz), Rated(kVfeClock, kVfeRatesHz),
-                                       Rated(kVpeClock, kVpeRatesHz)};
+                                       Rated(kVpeClock, kVpeRatesHz), Rated(kMsm8255CsiClock, kCsiRatesHz),
+                                       Rated(kVcodecClock, kVcodecRatesHz)};
 
 static_assert(sizeof(kRatedClocks) / sizeof(kRatedClocks[0]) == kMsm8255RatedClockCount);
 
@@ -98,7 +120,6 @@ constexpr uint32_t kMatchNearest = 2u;
 
 constexpr uint32_t kFreqMax = 0xFFFFFFFFu;
 
-constexpr uint32_t kHzPerKhz = 1000u;
 
 constexpr uint32_t kRateUnavailable = 0u;
 
@@ -116,41 +137,63 @@ void Msm8255ClockRates::OnReady() {
         for (auto& rate : mdh_granted_khz_) rate.store(kRateUnavailable, std::memory_order_release);
         for (auto& rate : rated_hz_) rate.store(kRateUnavailable, std::memory_order_release);
         for (auto& granted : rated_granted_) granted.store(false, std::memory_order_release);
+        uart1dm_hz_.store(kRateUnavailable, std::memory_order_release);
     });
 }
 
 uint32_t Msm8255ClockRates::ReportClockFreqKhz(uint32_t clock) {
     if (const uint32_t index = RatedIndex(clock); index != kNotRated) {
-        if (!rated_granted_[index].load(std::memory_order_acquire)) {
-            emu_.Get<Fatal>().Die(
-                "msm8255 clock rates: clock %u has no granted rate to report",
-                clock);
-        }
-        return rated_hz_[index].load(std::memory_order_acquire) / kHzPerKhz;
+        return rated_hz_[index].load(std::memory_order_acquire) / kMsm8255HzPerKhz;
     }
     if (clock == kMsm8255MdpVsyncClock) {
-        return kMsm8255MdpVsyncHz / kHzPerKhz;
+        return kMsm8255MdpVsyncHz / kMsm8255HzPerKhz;
     }
     if (clock == kDalI2cBus0Clock || clock == kDalI2cBus1Clock) {
-        return kI2cCoreHz / kHzPerKhz;
+        return kI2cCoreHz / kMsm8255HzPerKhz;
     }
     if (clock == kMsm8255PmdhClock) {
-        const uint32_t khz =
-            mdh_granted_khz_[kPmdhMdhIndex].load(std::memory_order_acquire);
-        if (khz == kRateUnavailable) {
-            emu_.Get<Fatal>().Die(
-                "msm8255 clock rates: clock %u has no granted mdh rate to "
-                "report", clock);
-        }
-        return khz;
+        return mdh_granted_khz_[kPmdhMdhIndex].load(std::memory_order_acquire);
     }
-    if (clock == kPmdhBridgeClock || clock == kMdpBridgeClock ||
-        clock == kAxiMdpClock) {
+    if (clock == kPmdhBridgeClock || clock == kMdpBridgeClock || clock == kAxiMdpClock || clock == kRotatorClock) {
         return kBridgeClockKhz;
     }
     emu_.Get<Fatal>().Die(
         "msm8255 clock rates: clock %u has no modeled rate to report", clock);
 }
+
+uint32_t Msm8255ClockRates::GrantedClockHz(uint32_t clock) {
+    if (clock == kMsm8255Uart1dmClock) {
+        const uint32_t hz = uart1dm_hz_.load(std::memory_order_acquire);
+        if (hz == kRateUnavailable) {
+            emu_.Get<Fatal>().Die("msm8255 clock rates: clock %u has no selected rate", clock);
+        }
+        return hz;
+    }
+    if (clock == kMsm8255PmdhClock) {
+        const uint32_t khz = mdh_granted_khz_[kPmdhMdhIndex].load(std::memory_order_acquire);
+        if (khz == kRateUnavailable) {
+            emu_.Get<Fatal>().Die("msm8255 clock rates: clock %u has no granted mdh rate", clock);
+        }
+        return khz * kMsm8255HzPerKhz;
+    }
+    const uint32_t index = RatedIndex(clock);
+    if (index == kNotRated || !rated_granted_[index].load(std::memory_order_acquire)) {
+        emu_.Get<Fatal>().Die("msm8255 clock rates: clock %u has no granted rate", clock);
+    }
+    return rated_hz_[index].load(std::memory_order_acquire);
+}
+
+void Msm8255ClockRates::SelectUart1dmClock(uint32_t selection) {
+    for (const UartClockSelection& s : kUart1dmSelections) {
+        if (s.selection != selection) continue;
+        uart1dm_hz_.store(s.hz, std::memory_order_release);
+        uart1dm_listeners_.Call();
+        return;
+    }
+    emu_.Get<Fatal>().Die("msm8255 clock rates: uart1dm clock selection %u is not modeled", selection);
+}
+
+void Msm8255ClockRates::AddUart1dmClockListener(std::function<void()> fn) { uart1dm_listeners_.Add(std::move(fn)); }
 
 uint32_t Msm8255ClockRates::SelectRateHz(const uint32_t* rates, uint32_t count,
                                          uint32_t clock, uint32_t freq_hz,
@@ -217,9 +260,12 @@ uint32_t Msm8255ClockRates::GrantClockFreqHz(uint32_t clock, uint32_t freq_hz,
     if (clock == kMsm8255PmdhClock) {
         const uint32_t rate =
             SelectRateHz(kMdhRatesHz, kMdhRateCount, clock, freq_hz, match);
-        mdh_granted_khz_[kPmdhMdhIndex].store(rate / kHzPerKhz,
+        mdh_granted_khz_[kPmdhMdhIndex].store(rate / kMsm8255HzPerKhz,
                                               std::memory_order_release);
         return rate;
+    }
+    if (clock == kRotatorClock) {
+        return kBridgeClockKhz * kMsm8255HzPerKhz;
     }
     emu_.Get<Fatal>().Die(
         "msm8255 clock rates: clock %u has no modeled rate table for a %u Hz "
@@ -236,7 +282,7 @@ uint32_t Msm8255ClockRates::GrantMdhRateKhz(uint32_t index, uint32_t min_khz,
 
     uint32_t granted = kRateUnavailable;
     for (uint32_t i = 0; i < kMdhRateCount; ++i) {
-        const uint32_t khz = kMdhRatesHz[i] / kHzPerKhz;
+        const uint32_t khz = kMdhRatesHz[i] / kMsm8255HzPerKhz;
         if (khz >= min_khz && khz <= max_khz && khz > granted) {
             granted = khz;
         }
@@ -253,6 +299,7 @@ void Msm8255ClockRates::SaveState(StateWriter& w) const {
         w.Write<uint32_t>("rated_hz", rated_hz_[i].load(std::memory_order_acquire));
         w.Write<uint32_t>("rated_granted", rated_granted_[i].load(std::memory_order_acquire) ? 1u : 0u);
     }
+    w.Write<uint32_t>("uart1dm_hz", uart1dm_hz_.load(std::memory_order_acquire));
 }
 
 void Msm8255ClockRates::RestoreState(StateReader& r) {
@@ -269,6 +316,9 @@ void Msm8255ClockRates::RestoreState(StateReader& r) {
         r.Read("rated_granted", granted);
         rated_granted_[i].store(granted != 0u, std::memory_order_release);
     }
+    uint32_t uart1dm_hz = kRateUnavailable;
+    r.Read("uart1dm_hz", uart1dm_hz);
+    uart1dm_hz_.store(uart1dm_hz, std::memory_order_release);
 }
 
 }

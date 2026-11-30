@@ -2,7 +2,6 @@
 #include "../../boot/kernel_image_copier.h"
 #include "../../boot/rom_wmstore_parse.h"
 #include "../../peripherals/mmc/emmc_card_base.h"
-#include "../../peripherals/mmc/mmc_card.h"
 #include "../page_table_builder.h"
 #include "nokia_sea_ray_family_id.h"
 #include "nokia_sea_ray_wmstore.h"
@@ -50,7 +49,7 @@ public:
     }
 
 private:
-    EmmcCardBase& Card() { return static_cast<EmmcCardBase&>(emu_.Get<MmcCard>()); }
+    EmmcCardBase& Card() { return emu_.Get<NokiaSeaRayWmstore>().Card(); }
 
     std::vector<uint8_t> ReadSectors(uint64_t first, uint64_t count) {
         return Card().ReadStoredSectors(first, count);

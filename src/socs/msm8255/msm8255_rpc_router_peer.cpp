@@ -127,7 +127,11 @@ uint32_t Msm8255RpcRouterPeer::Answer(uint32_t in_pa, uint32_t in_avail,
     }
 
     const uint32_t msg_bytes = kHdrBytes + kCtrlMsgBytes;
-    const uint32_t announced = (uint32_t)registry.Servers().size();
+    uint32_t       announced = 0u;
+    for (auto* server : registry.Servers()) {
+        uint32_t second = 0u;
+        announced += server->SecondServerVers(second) ? 2u : 1u;
+    }
     const uint32_t reply_bytes = (1u + announced) * msg_bytes;
     if (out_cap < reply_bytes) {
         emu_.Get<Fatal>().Die(
@@ -148,6 +152,11 @@ uint32_t Msm8255RpcRouterPeer::Answer(uint32_t in_pa, uint32_t in_avail,
         WriteCtrlMsg(out_pa + written, kCtrlCmdNewServer, dst_pid, src_pid,
                      server->ServerProg(), server->ServerVers(), dst_pid,
                      server->ServerCid());
+        written += msg_bytes;
+        uint32_t second = 0u;
+        if (!server->SecondServerVers(second)) continue;
+        WriteCtrlMsg(out_pa + written, kCtrlCmdNewServer, dst_pid, src_pid,
+                     server->ServerProg(), second, dst_pid, server->ServerCid());
         written += msg_bytes;
     }
     return written;

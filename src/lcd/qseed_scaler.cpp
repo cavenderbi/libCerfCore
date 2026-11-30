@@ -13,8 +13,9 @@ namespace {
 constexpr uint32_t kPhaseIndexShift = kPlanePhaseBits - 5u;
 constexpr uint32_t kTapFractionBits = 9u;
 
-int32_t Tap(uint32_t field) {
-    return static_cast<int32_t>((field & 0xFFFu) ^ 0x800u) - 0x800;
+int32_t Tap(uint32_t field, uint32_t bits) {
+    const uint32_t sign = 1u << (bits - 1u);
+    return static_cast<int32_t>((field & ((1u << bits) - 1u)) ^ sign) - static_cast<int32_t>(sign);
 }
 
 uint8_t WeighComponent(const std::array<const PlaneSample*, 4>& p, const std::array<int32_t, 4>& t,
@@ -34,13 +35,14 @@ uint8_t AverageComponent(const PlaneSample* src, size_t stride, uint32_t first, 
 
 }
 
-QseedScaler::Taps QseedScaler::SelectTaps(const CoefficientRead& coefficient, uint32_t select) {
+QseedScaler::Taps QseedScaler::SelectTaps(const CoefficientRead& coefficient, uint32_t select,
+                                          uint32_t tap_bits) {
     const uint32_t set = (select & kSetMask) * kSetWords;
     Taps taps{};
     for (uint32_t p = 0; p < kPhases; ++p) {
         const uint32_t w0 = coefficient(set + 2u * p);
         const uint32_t w1 = coefficient(set + 2u * p + 1u);
-        taps[p] = {Tap(w0), Tap(w0 >> 16), Tap(w1), Tap(w1 >> 16)};
+        taps[p] = {Tap(w0, tap_bits), Tap(w0 >> 16, tap_bits), Tap(w1, tap_bits), Tap(w1 >> 16, tap_bits)};
     }
     return taps;
 }

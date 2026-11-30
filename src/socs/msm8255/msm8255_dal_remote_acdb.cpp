@@ -51,12 +51,17 @@ constexpr RequestShape kDeviceRequest{32u, 24u, 28u};
 constexpr uint32_t kAdieProfileSizeBytes = 4u;
 constexpr uint32_t kVolMaxStepBytes      = 2u;
 constexpr uint32_t kVolLevelBytes        = 404u;
+constexpr uint32_t kAudppVolLevelBytes   = 116u;
 constexpr uint32_t kDtmfVolTableBytes    = 202u;
 constexpr uint32_t kLpaParamsBytes       = 22u;
 constexpr uint32_t kDeviceInfoBytes      = 24u;
 constexpr uint32_t kQdsp5ParamsBytes     = 8u;
 constexpr uint32_t kDeviceTableBytes     = 3256u;
 constexpr uint32_t kDeviceBytes          = 4u;
+constexpr uint32_t kNsTxBytes            = 14u;
+constexpr uint32_t kFluenceTxBytes       = 488u;
+constexpr uint32_t kIirTxBytes           = 100u;
+constexpr uint32_t kAgcTxBytes           = 42u;
 
 constexpr uint32_t kOffCommand = 0u;
 constexpr uint32_t kOffWord1   = 4u;
@@ -95,15 +100,19 @@ public:
         case kCmdGetAdieProfileSize: return Fail(call, command, kScalarRequest, {kAdieProfileSizeBytes});
         case kCmdGetVoiceVolMaxStep: return Fail(call, command, kScalarRequest, {kVolMaxStepBytes});
         case kCmdGetDtmfVolMaxStep:  return Fail(call, command, kScalarRequest, {kVolMaxStepBytes});
-        case kCmdGetAudioVolLevel:   return Fail(call, command, kScalarRequest, {kVolMaxStepBytes, kVolLevelBytes});
+        case kCmdGetAudioVolLevel:
+            return Fail(call, command, kScalarRequest, {kVolMaxStepBytes, kVolLevelBytes, kAudppVolLevelBytes});
         case kCmdGetDeviceInfo:      return Fail(call, command, kSelectorRequest, {kDeviceInfoBytes});
         case kCmdGetQdsp5Params:     return Fail(call, command, kSelectorRequest, {kQdsp5ParamsBytes});
-        case kCmdGetAudioVolTable:   return Fail(call, command, kSelectorRequest, {kVolLevelBytes});
+        case kCmdGetAudioVolTable:
+            return Fail(call, command, kSelectorRequest, {kVolLevelBytes, kAudppVolLevelBytes});
         case kCmdGetLpaParams:       return Fail(call, command, kSelectorRequest, {kLpaParamsBytes});
         case kCmdGetDtmfVolTableA:
         case kCmdGetDtmfVolTableB:   return Fail(call, command, kSelectorRequest, {kDtmfVolTableBytes});
         case kCmdGetDeviceTable:     return Fail(call, command, kTableRequest, {kDeviceTableBytes});
-        case kCmdGetDevice:          return Fail(call, command, kDeviceRequest, {kDeviceBytes});
+        case kCmdGetDevice:
+            return Fail(call, command, kDeviceRequest,
+                        {kDeviceBytes, kNsTxBytes, kFluenceTxBytes, kIirTxBytes, kAgcTxBytes});
         default:
             emu_.Get<Fatal>().Die(
                 "msm8255 dal remote acdb: command 0x%08X with %u input bytes is not modeled",

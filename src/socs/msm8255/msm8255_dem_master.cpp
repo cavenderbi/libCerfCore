@@ -9,6 +9,7 @@
 #include <cerfcore/state/state_stream.h>
 #include "../../core/deferred_jobs.h"
 #include "msm8255_acc.h"
+#include "msm8255_gpio_irqs.h"
 #include "msm8255_id.h"
 #include "msm8255_modem_peer.h"
 #include "msm8255_saw.h"
@@ -46,11 +47,16 @@ constexpr uint32_t kSlavePendingIrqsOff  = 0x14u;
 constexpr uint32_t kSlaveRpcProgOff      = 0x18u;
 constexpr uint32_t kSlaveRpcProcOff      = 0x1Cu;
 constexpr uint32_t kSlavePortNameOff     = 0x20u;
-constexpr uint32_t kSlaveDataMinBytes    = 0x34u;
+constexpr uint32_t kSlaveGpioOff         = 0x34u;
+constexpr uint32_t kSlaveDataMinBytes    = 0x38u;
 
 constexpr uint32_t kWakeupReasonRpc   = 0x01u;
 constexpr uint32_t kWakeupReasonInt   = 0x02u;
+constexpr uint32_t kWakeupReasonGpio  = 0x04u;
 constexpr uint32_t kWakeupReasonTimer = 0x08u;
+
+constexpr uint32_t kGpioGroupSources[] = {static_cast<uint32_t>(kMsm8255GpioGroup1VicLine),
+                                          static_cast<uint32_t>(kMsm8255GpioGroup2VicLine)};
 constexpr int64_t  kSleepClockHz      = 32768;
 constexpr int64_t  kNsPerSecond       = 1000000000;
 
@@ -159,6 +165,7 @@ void Msm8255DemMaster::MonitorEpisodeSources() {
         uint32_t source = 0u;
         if (WakeBitSource(static_cast<uint32_t>(std::countr_zero(bits)), source)) monitored_.Add(source);
     }
+    for (const uint32_t source : kGpioGroupSources) monitored_.Add(source);
     emu_.Get<Msm8255Vic>().MonitorWakeSources(monitored_);
 }
 
@@ -188,8 +195,10 @@ void Msm8255DemMaster::TakeRaisedSources() {
         uint32_t       source = 0u;
         if (WakeBitSource(bit, source) && raised.Has(source)) pending |= 1u << bit;
     }
-    if (pending == 0u) return;
-    Deliver(kWakeupReasonInt, pending);
+    bool gpio = false;
+    for (const uint32_t source : kGpioGroupSources) gpio = gpio || raised.Has(source);
+    if (pending == 0u && !gpio) return;
+    Deliver((pending != 0u ? kWakeupReasonInt : 0u) | (gpio ? kWakeupReasonGpio : 0u), pending);
 }
 
 void Msm8255DemMaster::WakeForRpc(uint32_t prog, uint32_t proc, const PortName& port) {
@@ -212,6 +221,7 @@ void Msm8255DemMaster::Deliver(uint32_t reason, uint32_t pending_irqs) {
     const uint32_t data = SlaveDataPa();
     mem.WriteWord(data + kSlaveWakeupReasonOff, reason);
     mem.WriteWord(data + kSlavePendingIrqsOff, pending_irqs);
+    mem.WriteWord(data + kSlaveGpioOff, 0u);
     if (episode_ == Episode::PowerCollapse) saw_->RequestPowerUp(true);
     else                                    emu_.Get<Msm8255ModemPeer>().RaiseM2a6();
 }

@@ -13,6 +13,20 @@ constexpr uint16_t kRegModelIdLow     = 0x0001u;
 constexpr uint16_t kRegManufacturerId = 0x0003u;
 constexpr uint16_t kRegSoftwareReset  = 0x0103u;
 
+constexpr uint16_t kRegRevisionMajor     = 0x0002u;
+constexpr uint16_t kRegSmiaVersion       = 0x0004u;
+constexpr uint16_t kRegRevisionMinor     = 0x0010u;
+constexpr uint16_t kRegSensorFirmware    = 0x001Au;
+constexpr uint16_t kRegSerialNumberFirst = 0x001Cu;
+constexpr uint16_t kRegSerialNumberLast  = 0x001Fu;
+constexpr uint8_t  kIdentificationStub   = 0x00u;
+
+constexpr bool IdentificationStubRegister(uint16_t reg) {
+    return reg == kRegRevisionMajor || reg == kRegSmiaVersion ||
+           (reg >= kRegRevisionMinor && reg <= kRegSensorFirmware) ||
+           (reg >= kRegSerialNumberFirst && reg <= kRegSerialNumberLast);
+}
+
 constexpr uint16_t kRegTransferControl  = 0x0A00u;
 constexpr uint16_t kRegTransferStatus   = 0x0A01u;
 constexpr uint16_t kRegTransferPage     = 0x0A02u;
@@ -30,9 +44,37 @@ constexpr uint8_t kNvmFill            = 0x00u;
 
 constexpr uint8_t kIndexBytes = 2u;
 
+constexpr uint16_t kRegModeSelect           = 0x0100u;
+constexpr uint16_t kRegGroupedParameterHold = 0x0104u;
+constexpr uint16_t kRegVtPixClkDiv          = 0x0300u;
+constexpr uint16_t kRegVtSysClkDiv          = 0x0302u;
+constexpr uint16_t kRegPrePllClkDiv         = 0x0304u;
+constexpr uint16_t kRegPllMultiplier        = 0x0306u;
+constexpr uint16_t kRegFrameLengthLines     = 0x0340u;
+constexpr uint16_t kRegLineLengthPck        = 0x0342u;
+constexpr uint16_t kRegYOutputSize          = 0x034Eu;
+
+constexpr uint16_t kRegFastStandbyCtrl = 0x0106u;
+
+constexpr uint8_t  kModeStreaming          = 1u << 0;
+constexpr uint8_t  kGroupedHold            = 1u << 0;
+constexpr uint8_t  kStandbyCompleteFrames  = 0u;
+constexpr uint8_t  kStandbyImmediate       = 1u;
+constexpr uint64_t kUnprogrammedPixelRate  = 1u;
+
 }
 
-void SmiaCameraSensor::OnReady() { PowerOn(); }
+void SmiaCameraSensor::OnReady() {
+    clock_       = &emu_.Get<GuestCycleClock>();
+    start_event_ = clock_->Add([this] { StartFrame(); });
+    end_event_   = clock_->Add([this] { EndFrame(); });
+    pixels_.Attach(kUnprogrammedPixelRate, kUnprogrammedPixelRate);
+    clock_->RegisterRateListener([this] {
+        pixels_.Rescale();
+        Rearm();
+    });
+    PowerOn();
+}
 
 void SmiaCameraSensor::PowerOn() {
     index_         = 0u;
@@ -47,6 +89,33 @@ void SmiaCameraSensor::PowerOn() {
     transfer_control_ = 0u;
     transfer_status_  = 0u;
     transfer_page_    = 0u;
+    timing_           = {};
+    StopStream();
+}
+
+void SmiaCameraSensor::StopStream() {
+    streaming_   = false;
+    end_pending_ = false;
+    Rearm();
+}
+
+void SmiaCameraSensor::Rearm() {
+    if (streaming_) {
+        pixels_.ArmAt(start_event_, next_start_tick_);
+    } else {
+        clock_->Disarm(start_event_);
+    }
+    if (end_pending_) {
+        pixels_.ArmAt(end_event_, end_tick_);
+    } else {
+        clock_->Disarm(end_event_);
+    }
+}
+
+bool SmiaCameraSensor::LineTick(uint32_t line, uint64_t& tick) const {
+    if (!end_pending_ || line >= timing_.lines) return false;
+    tick = frame_start_tick_ + line * timing_.line_pixels;
+    return true;
 }
 
 bool SmiaCameraSensor::MatchesAddress(uint8_t slave_addr) const {
@@ -106,6 +175,7 @@ uint8_t SmiaCameraSensor::ReadRegister(uint16_t reg) {
     if (reg >= kRegTransferData && reg < kRegTransferData + kTransferDataBytes) {
         return transfer_data_[reg - kRegTransferData];
     }
+    if (IdentificationStubRegister(reg)) return kIdentificationStub;
     const bool special = reg == kRegSoftwareReset || reg == kRegTransferReserved ||
                          (reg >= kRegTransfer2First && reg < kRegTransfer2End);
     uint8_t* written = nullptr;
@@ -123,6 +193,7 @@ void SmiaCameraSensor::WriteRegister(uint16_t reg, uint8_t value) {
         transfer_data_[reg - kRegTransferData] = value;
         return;
     }
+    if (reg == kRegModeSelect) WriteModeSelect(value);
     const bool special = reg == kRegSoftwareReset || reg == kRegTransferStatus ||
                          reg == kRegTransferReserved ||
                          (reg >= kRegTransfer2First && reg < kRegTransfer2End);
@@ -134,6 +205,73 @@ void SmiaCameraSensor::WriteRegister(uint16_t reg, uint8_t value) {
     }
     *slot    = value;
     *written = 1u;
+}
+
+void SmiaCameraSensor::WriteModeSelect(uint8_t value) {
+    if ((value & ~kModeStreaming) != 0u) {
+        emu_.Get<Fatal>().Die("SMIA camera sensor: mode_select 0x%02X is not modeled", value);
+    }
+    const bool stream = value == kModeStreaming;
+    if (stream == streaming_) return;
+    streaming_ = stream;
+    bool aborted = false;
+    if (stream) {
+        LatchTiming();
+        next_start_tick_ = pixels_.Now();
+    } else {
+        const uint8_t standby = setup_[kRegFastStandbyCtrl - kSetupFirst];
+        if (standby == kStandbyImmediate) {
+            aborted      = end_pending_;
+            end_pending_ = false;
+        } else if (standby != kStandbyCompleteFrames) {
+            emu_.Get<Fatal>().Die("SMIA camera sensor: fast_standby_ctrl 0x%02X is not modeled", standby);
+        }
+    }
+    Rearm();
+    if (aborted) frame_listeners_.Call(SmiaFrameEdge::kAbort);
+}
+
+uint16_t SmiaCameraSensor::SetupWord(uint16_t reg) const {
+    return static_cast<uint16_t>((setup_[reg - kSetupFirst] << 8) | setup_[reg + 1u - kSetupFirst]);
+}
+
+void SmiaCameraSensor::LatchTiming() {
+    const uint32_t ext_hz = external_clock_hz_();
+    const uint32_t pix    = SetupWord(kRegVtPixClkDiv);
+    const uint32_t sys    = SetupWord(kRegVtSysClkDiv);
+    const uint32_t pre    = SetupWord(kRegPrePllClkDiv);
+    const uint32_t mul    = SetupWord(kRegPllMultiplier);
+    const uint32_t fll    = SetupWord(kRegFrameLengthLines);
+    const uint32_t llp    = SetupWord(kRegLineLengthPck);
+    const uint32_t lines  = SetupWord(kRegYOutputSize);
+    if (ext_hz == 0u || pix == 0u || sys == 0u || pre == 0u || mul == 0u || llp == 0u || lines == 0u ||
+        fll < lines) {
+        emu_.Get<Fatal>().Die("SMIA camera sensor: stream timing ext_clk %u Hz pre %u mul %u sys %u pix %u "
+                              "frame_length %u line_length %u y_output %u is not modeled",
+                              ext_hz, pre, mul, sys, pix, fll, llp, lines);
+    }
+    pixels_.SetOscRate(static_cast<uint64_t>(ext_hz) * mul, static_cast<uint64_t>(pre) * sys * pix);
+    timing_.frame_pixels  = static_cast<uint64_t>(fll) * llp;
+    timing_.active_pixels = static_cast<uint64_t>(lines) * llp;
+    timing_.line_pixels   = llp;
+    timing_.lines         = lines;
+}
+
+void SmiaCameraSensor::StartFrame() {
+    if ((setup_[kRegGroupedParameterHold - kSetupFirst] & kGroupedHold) == 0u || timing_.frame_pixels == 0u) {
+        LatchTiming();
+    }
+    frame_start_tick_ = next_start_tick_;
+    next_start_tick_  = frame_start_tick_ + timing_.frame_pixels;
+    end_tick_         = frame_start_tick_ + timing_.active_pixels;
+    end_pending_      = true;
+    Rearm();
+    frame_listeners_.Call(SmiaFrameEdge::kStart);
+}
+
+void SmiaCameraSensor::EndFrame() {
+    end_pending_ = false;
+    frame_listeners_.Call(SmiaFrameEdge::kEnd);
 }
 
 void SmiaCameraSensor::WriteTransferControl(uint8_t value) {
@@ -172,6 +310,16 @@ void SmiaCameraSensor::SaveState(StateWriter& w) {
     w.Write<uint8_t>("smia_transfer_control", transfer_control_);
     w.Write<uint8_t>("smia_transfer_status", transfer_status_);
     w.Write<uint8_t>("smia_transfer_page", transfer_page_);
+    pixels_.Save(w, "smia_pixel_clock_");
+    w.Write<uint64_t>("smia_frame_pixels", timing_.frame_pixels);
+    w.Write<uint64_t>("smia_active_pixels", timing_.active_pixels);
+    w.Write<uint64_t>("smia_line_pixels", timing_.line_pixels);
+    w.Write<uint32_t>("smia_output_lines", timing_.lines);
+    w.Write<uint8_t>("smia_streaming", streaming_ ? 1u : 0u);
+    w.Write<uint8_t>("smia_frame_end_pending", end_pending_ ? 1u : 0u);
+    w.Write<uint64_t>("smia_frame_start_tick", frame_start_tick_);
+    w.Write<uint64_t>("smia_next_frame_start_tick", next_start_tick_);
+    w.Write<uint64_t>("smia_frame_end_tick", end_tick_);
 }
 
 void SmiaCameraSensor::RestoreState(StateReader& r) {
@@ -188,7 +336,23 @@ void SmiaCameraSensor::RestoreState(StateReader& r) {
     r.Read("smia_transfer_control", transfer_control_);
     r.Read("smia_transfer_status", transfer_status_);
     r.Read("smia_transfer_page", transfer_page_);
+    uint8_t streaming   = 0u;
+    uint8_t end_pending = 0u;
+    pixels_.Restore(r, "smia_pixel_clock_");
+    r.Read("smia_frame_pixels", timing_.frame_pixels);
+    r.Read("smia_active_pixels", timing_.active_pixels);
+    r.Read("smia_line_pixels", timing_.line_pixels);
+    r.Read("smia_output_lines", timing_.lines);
+    r.Read("smia_streaming", streaming);
+    r.Read("smia_frame_end_pending", end_pending);
+    r.Read("smia_frame_start_tick", frame_start_tick_);
+    r.Read("smia_next_frame_start_tick", next_start_tick_);
+    r.Read("smia_frame_end_tick", end_tick_);
     index_valid_ = valid != 0u;
+    streaming_   = streaming != 0u;
+    end_pending_ = end_pending != 0u;
 }
+
+void SmiaCameraSensor::PostRestore() { Rearm(); }
 
 }

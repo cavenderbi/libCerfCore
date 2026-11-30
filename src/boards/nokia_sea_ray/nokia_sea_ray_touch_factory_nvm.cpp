@@ -1,6 +1,7 @@
 #include "../../core/board_parts.h"
-#include "../../peripherals/atmel_mxt224e/atmel_mxt224e_factory_nvm.h"
+#include "../../peripherals/atmel_mxt224e/atmel_mxt224e_map.h"
 #include "../../peripherals/atmel_mxt224e/atmel_mxt224e_part_id.h"
+#include "../../peripherals/atmel_maxtouch/maxtouch_factory_nvm.h"
 
 #include <cerfcore/boards/board_context.h>
 #include <cerfcore/core/cerf_emulator.h>
@@ -13,7 +14,7 @@ namespace cerfcore {
 
 namespace {
 
-constexpr std::array<uint8_t, kMxtNvmBytes> kFactoryNvm = {
+constexpr std::array<uint8_t, kMxt224eNvmBytes> kFactoryNvm = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0xFF, 0xFF, 0x32,
     0x08, 0x00, 0x14, 0x14, 0x00, 0x00, 0x00, 0x00, 0x06, 0xC4,
@@ -33,20 +34,20 @@ constexpr std::array<uint8_t, kMxtNvmBytes> kFactoryNvm = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 
-class NokiaSeaRayTouchFactoryNvm : public AtmelMxt224eFactoryNvm {
+class NokiaSeaRayTouchFactoryNvm : public MaxTouchFactoryNvm {
 public:
-    using AtmelMxt224eFactoryNvm::AtmelMxt224eFactoryNvm;
+    using MaxTouchFactoryNvm::MaxTouchFactoryNvm;
 
     bool ShouldRegister() override {
         return emu_.Get<BoardContext>().GetBoardFamilyId() == BoardFamilyId::NokiaSeaRay &&
                emu_.Get<BoardParts>().Has(PartId::AtmelMxt224e);
     }
 
-    const std::array<uint8_t, kMxtNvmBytes>& Bytes() const override { return kFactoryNvm; }
+    std::span<const uint8_t> Bytes() const override { return kFactoryNvm; }
 };
 
 }
 
-REGISTER_SERVICE_AS(NokiaSeaRayTouchFactoryNvm, AtmelMxt224eFactoryNvm);
+REGISTER_SERVICE_AS(NokiaSeaRayTouchFactoryNvm, MaxTouchFactoryNvm);
 
 }

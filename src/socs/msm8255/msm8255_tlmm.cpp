@@ -1,3 +1,4 @@
+#include "msm8255_gpio_irqs.h"
 #include "msm8255_gpio_window_base.h"
 #include "msm8255_hw_revision.h"
 
@@ -29,8 +30,7 @@ constexpr uint32_t kBankCount = sizeof(kBanks) / sizeof(kBanks[0]);
 constexpr uint32_t kMuxSelectNumber = 0x020u;
 constexpr uint32_t kMuxConfigNumber = 0x024u;
 
-/* Linux arch/arm/mach-msm irqs-7x30.h INT_GPIO_GROUP1 (32 + 18). */
-constexpr int kGroupVicLine = 50;
+constexpr int kGroupVicLine = kMsm8255GpioGroup1VicLine;
 
 class Msm8255Tlmm
     : public cerf_msm8255_gpio_detail::Msm8255GpioWindowBase<

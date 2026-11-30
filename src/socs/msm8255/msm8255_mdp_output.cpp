@@ -6,6 +6,9 @@
 #include "msm8255_mdp_mixer.h"
 #include "msm8255_mdp_pipe_color.h"
 #include "msm8255_mdp_regs.h"
+#include "msm8255_pixel_format.h"
+#include "msm8255_reg_fields.h"
+#include "../../lcd/plane_pack.h"
 
 #include <cerfcore/boards/board_context.h>
 #include <cerfcore/core/byte_order.h>
@@ -22,6 +25,9 @@ namespace cerfcore {
 namespace {
 
 using namespace msm8255_mdp;
+using msm8255_pixel_format::kBpcBits;
+using msm8255_reg_fields::High;
+using msm8255_reg_fields::Low;
 
 constexpr uint32_t kPrimaryIntfMask  = 3u;
 constexpr uint32_t kPrimaryIntfMddi  = 2u;
@@ -41,25 +47,18 @@ constexpr CscMatrix kRgbToYcbcr = [] {
     return p;
 }();
 
-constexpr uint32_t kY  = 0u;
-constexpr uint32_t kCb = 1u;
-constexpr uint32_t kCr = 2u;
-
-std::array<uint32_t, 3> ToYcbcr(const Msm8255MdpPixel& p) {
-    return CscConvert(kRgbToYcbcr, {p.r >> 4, p.g >> 4, p.b >> 4});
-}
-
-void PackYcbycr(const Msm8255MdpPixel* line, uint32_t width, uint8_t* out) {
-    for (uint32_t x = 0; x < width; x += 2u) {
-        const std::array<uint32_t, 3> a = ToYcbcr(line[x]);
-        const std::array<uint32_t, 3> b = ToYcbcr(line[x + 1u]);
-        uint8_t* d = out + size_t(x) * 2u;
-        d[0] = static_cast<uint8_t>((a[kCb] + b[kCb] + 1u) / 2u);
-        d[1] = static_cast<uint8_t>(a[kY]);
-        d[2] = static_cast<uint8_t>((a[kCr] + b[kCr] + 1u) / 2u);
-        d[3] = static_cast<uint8_t>(b[kY]);
-    }
-}
+constexpr PlaneLayout kYcbycrLayout = [] {
+    PlaneLayout l{};
+    l.planes    = kPlanesInterleaved;
+    l.chroma_h  = 1u;
+    l.unit      = 4u;
+    l.elements  = 4u;
+    l.component = {1u, 0u, 2u, 0u};
+    l.shift     = {0u, 8u, 16u, 24u};
+    l.bits      = {8u, 8u, 8u, 8u};
+    l.pixel     = {kPlaneEveryPixel, 0u, kPlaneEveryPixel, 1u};
+    return l;
+}();
 constexpr uint32_t kMddiLdParamDmaP  = 0u;
 constexpr uint32_t kMddiLdParamDmaS  = 1u;
 constexpr uint32_t kMddiEnabled      = 1u;
@@ -110,7 +109,7 @@ uint32_t Msm8255MdpOutput::PresentOverlay0(const Msm8255MdpRegisterRead& reg) {
         return 0u;
     }
     const uint32_t dma_size = reg(kDmaP + kDmaSrcSize);
-    if ((dma_size & 0xFFFFu) != frame.width || (dma_size >> 16) < frame.height) {
+    if (Low(dma_size) != frame.width || High(dma_size) < frame.height) {
         fatal.Die("msm8255 mdp output: dma_p size %08X for a %ux%u overlay", dma_size, frame.width,
                   frame.height);
     }
@@ -135,8 +134,7 @@ void Msm8255MdpOutput::WriteBack(const Msm8255MdpRegisterRead& reg,
     for (uint32_t y = 0; y < frame.height; ++y) {
         const Msm8255MdpPixel* line = frame.pixels.data() + size_t(y) * frame.width;
         if (blt_format == kBltYcbycr) {
-            PackYcbycr(line, frame.width, row_.data());
-            mem.CopyIn(base + y * stride, row_.data(), static_cast<uint32_t>(row_.size()));
+            WriteBackYcbycr(line, frame.width, base + y * stride);
             continue;
         }
         for (uint32_t x = 0; x < frame.width; ++x) {
@@ -154,10 +152,29 @@ void Msm8255MdpOutput::WriteBack(const Msm8255MdpRegisterRead& reg,
     }
 }
 
+void Msm8255MdpOutput::WriteBackYcbycr(const Msm8255MdpPixel* line, uint32_t width, uint32_t address) {
+    ycbcr_.resize(width);
+    for (uint32_t x = 0; x < width; ++x) {
+        const std::array<uint32_t, 3> c = CscConvert(kRgbToYcbcr, {line[x].r >> 4, line[x].g >> 4,
+                                                                   line[x].b >> 4});
+        ycbcr_[x] = PlaneSample{static_cast<uint8_t>(c[0]), static_cast<uint8_t>(c[1]),
+                                static_cast<uint8_t>(c[2]), kPlaneAlphaOpaque};
+    }
+    PlaneSource dst;
+    dst.layout = kYcbycrLayout;
+    dst.base   = {address, 0u, 0u};
+    dst.w      = width;
+    dst.h      = 1u;
+    auto& mem  = emu_.Get<EmulatedMemory>();
+    emu_.Get<PlanePack>().Pack(dst, true, ycbcr_, [&mem](uint32_t at, const uint8_t* src, uint32_t bytes) {
+        mem.CopyIn(at, src, bytes);
+    });
+}
+
 uint32_t Msm8255MdpOutput::PresentDmaS(const Msm8255MdpRegisterRead& reg) {
     const uint32_t config = reg(kDmaS + kDmaConfig);
     const uint32_t size   = reg(kDmaS + kDmaSrcSize);
-    const uint32_t width  = size & 0xFFFFu, height = size >> 16;
+    const uint32_t width  = Low(size), height = High(size);
     const bool rgb565 = (config & kDmaInputRgb565) != 0u;
     const bool xrgb   = (config & kDmaInputXrgb8888) != 0u;
     if (width == 0u || height == 0u || (rgb565 && xrgb)) {
@@ -211,7 +228,7 @@ uint32_t Msm8255MdpOutput::Deliver(const Msm8255MdpRegisterRead& reg, uint32_t d
         fatal.Die("msm8255 mdp output: dma %05X configuration %08X is not modeled", dma, config);
     }
     const uint32_t packet = reg(kRegMddiVideoPacket);
-    const uint32_t format = packet >> 16;
+    const uint32_t format = High(packet);
     if ((format >> kVideoFormatShift) != kVideoFormatRgb ||
         ((format >> 8) & 0xFu) != bits[kComponentR] || ((format >> 4) & 0xFu) != bits[kComponentG] ||
         (format & 0xFu) != bits[kComponentB]) {
@@ -230,10 +247,10 @@ uint32_t Msm8255MdpOutput::Deliver(const Msm8255MdpRegisterRead& reg, uint32_t d
     }
 
     const uint32_t dst = reg(dma + kDmaDstXy);
-    const uint32_t dx = dst & 0xFFFFu, dy = dst >> 16;
+    const uint32_t dx = Low(dst), dy = High(dst);
     Msm8255MddiVideoStream video{};
     video.format_descriptor = static_cast<uint16_t>(format);
-    video.pixel_attributes  = static_cast<uint16_t>(packet & 0xFFFFu);
+    video.pixel_attributes  = static_cast<uint16_t>(Low(packet));
     video.x_left_edge       = static_cast<uint16_t>(dx);
     video.y_top_edge        = static_cast<uint16_t>(dy);
     video.x_right_edge      = static_cast<uint16_t>(dx + width - 1u);

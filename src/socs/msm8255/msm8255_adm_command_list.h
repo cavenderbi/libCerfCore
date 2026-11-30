@@ -6,6 +6,12 @@
 
 namespace cerfcore {
 
+struct Msm8255AdmCursor {
+    uint32_t list = 0u;
+    uint32_t cmd  = 0u;
+    uint32_t row  = 0u;
+};
+
 class Msm8255AdmCommandList : public Service {
 public:
     using Service::Service;
@@ -15,17 +21,16 @@ public:
     bool IsModeledCmdPtr(uint32_t value) const;
     void RequireModeledCmdPtr(uint32_t value);
     uint32_t FirstCrci(uint32_t value);
-    void Run(uint32_t value, uint32_t crci);
+    Msm8255AdmCursor Start(uint32_t value);
+    bool Run(Msm8255AdmCursor& cursor, uint32_t crci);
 
 private:
     uint32_t BusRead(uint32_t pa);
     uint32_t ReadPointerEntry(uint32_t list);
     uint32_t CrciOf(uint32_t cmd);
+    bool Paused(uint32_t crci);
     void Move(uint32_t src, uint32_t dst, uint32_t len, uint32_t crci);
-    void MoveBox(uint32_t src, uint32_t dst, uint32_t len_word,
-                 uint32_t rows_word, uint32_t off_word, uint32_t pa,
-                 uint32_t crci);
-    void RunCommandArray(uint32_t pa, uint32_t crci);
+    bool RunCommandArray(Msm8255AdmCursor& cursor, uint32_t crci);
 };
 
 }

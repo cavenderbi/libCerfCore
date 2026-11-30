@@ -18,6 +18,15 @@ inline constexpr uint32_t kPlaneComponentAlpha = 3u;
 inline constexpr uint32_t kPlaneEveryPixel     = 2u;
 inline constexpr uint8_t  kPlaneAlphaOpaque    = 0xFFu;
 
+inline uint8_t PlaneSample::* PlaneComponent(uint32_t component) {
+    switch (component) {
+    case 0u: return &PlaneSample::c0;
+    case 1u: return &PlaneSample::c1;
+    case 2u: return &PlaneSample::c2;
+    default: return &PlaneSample::a;
+    }
+}
+
 struct PlaneLayout {
     uint32_t planes   = 0;
     uint32_t chroma_h = 0;

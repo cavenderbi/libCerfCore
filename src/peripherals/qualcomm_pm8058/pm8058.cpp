@@ -5,6 +5,7 @@
 #include "pm8058_keypad.h"
 #include "pm8058_power.h"
 #include "pm8058_power_key.h"
+#include "pm8058_lpg.h"
 #include "pm8058_rtc.h"
 
 #include "../../core/board_parts.h"
@@ -72,6 +73,9 @@ public:
         if (Pm8058Rtc::Owns(reg)) {
             return emu_.Get<Pm8058Rtc>().ReadReg(reg);
         }
+        if (reg == Pm8058Lpg::kRegBankEn) {
+            return emu_.Get<Pm8058Lpg>().BankEnable();
+        }
 
         auto& irq = emu_.Get<Pm8058Irq>();
         switch (reg) {
@@ -114,6 +118,10 @@ public:
             emu_.Get<Pm8058Rtc>().WriteReg(reg, value);
             return;
         }
+        if (Pm8058Lpg::Owns(reg)) {
+            emu_.Get<Pm8058Lpg>().WriteReg(reg, value);
+            return;
+        }
 
         auto& irq = emu_.Get<Pm8058Irq>();
         switch (reg) {
@@ -137,6 +145,7 @@ public:
         emu_.Get<Pm8058Keypad>().SaveState(w);
         emu_.Get<Pm8058Gpio>().SaveState(w);
         emu_.Get<Pm8058Rtc>().SaveState(w);
+        emu_.Get<Pm8058Lpg>().SaveState(w);
         emu_.Get<Pm8058Power>().SaveState(w);
         emu_.Get<Pm8058PowerKey>().SaveState(w);
         w.Write<uint16_t>("probe_next", probe_next_);
@@ -147,6 +156,7 @@ public:
         emu_.Get<Pm8058Keypad>().RestoreState(r);
         emu_.Get<Pm8058Gpio>().RestoreState(r);
         emu_.Get<Pm8058Rtc>().RestoreState(r);
+        emu_.Get<Pm8058Lpg>().RestoreState(r);
         emu_.Get<Pm8058Power>().RestoreState(r);
         emu_.Get<Pm8058PowerKey>().RestoreState(r);
         r.Read("probe_next", probe_next_);

@@ -2,6 +2,7 @@
 
 #include "msm8255_dal_remote_server.h"
 #include "msm8255_dem_master.h"
+#include "msm8255_diag_control_peer.h"
 #include "msm8255_qmux_peer.h"
 #include "msm8255_rpc_router_peer.h"
 #include "msm8255_smd_packet_channel.h"
@@ -16,7 +17,7 @@
 #include <cerfcore/socs/guest_cpu_reset.h>
 #include <cerfcore/cpu/emulated_memory.h>
 #include "../irq_controller.h"
-#include "msm8255_system_power.h"
+#include "msm8255_proc_comm.h"
 
 #include <cstdint>
 #include <cstring>
@@ -31,8 +32,6 @@ constexpr uint32_t kMdmStatusOff  = 0x14u;
 
 /* Linux arch/arm/mach-msm proc_comm.h: PCOM_READY. */
 constexpr uint32_t kPcomReady = 1u;
-
-constexpr uint32_t kPcomPowerDown = 10u;
 
 /* Linux arch/arm/mach-msm smd_private.h: SMEM_SMSM_SHARED_STATE evaluated over
    its enum with SMEM_NUM_SMD_CHANNELS 64, and SMSM_STATE_MODEM from the
@@ -121,6 +120,8 @@ constexpr uint32_t kSmdKindPacket  = 0x200u;
 constexpr uint32_t kRpcRouterCid = 2u;
 
 constexpr char kDalPortName[] = "DAL0";
+
+constexpr char kDiagControlName[] = "DIAG_CNTL";
 
 }
 
@@ -285,8 +286,8 @@ void Msm8255ModemPeer::HaltUnroutedSmdChannel(uint32_t cid, uint32_t rec) {
 
     emu_.Get<Fatal>().Die(
         "msm8255 modem peer: smd channel %u \"%s\" carries data, and only the "
-        "rpc router channel %u, the \"%s\" ports and the qmux control ports "
-        "are modeled", cid, name, kRpcRouterCid, kDalPortName);
+        "rpc router channel %u, the \"%s\" ports, \"%s\" and the qmux control "
+        "ports are modeled", cid, name, kRpcRouterCid, kDalPortName, kDiagControlName);
 }
 
 void Msm8255ModemPeer::ServiceSmdData(uint32_t cid, uint32_t rec,
@@ -295,21 +296,24 @@ void Msm8255ModemPeer::ServiceSmdData(uint32_t cid, uint32_t rec,
     const bool to_dal    = !to_router &&
                         ChannelNameIs(rec, kDalPortName,
                                       sizeof(kDalPortName) - 1u);
+    const bool to_diag   = !to_router && !to_dal &&
+                         ChannelNameIs(rec, kDiagControlName, sizeof(kDiagControlName));
     const uint32_t qmux_port =
-        to_router || to_dal ? kMsm8255QmuxPortCount : QmuxControlPort(rec);
+        to_router || to_dal || to_diag ? kMsm8255QmuxPortCount : QmuxControlPort(rec);
     const bool to_qmux   = qmux_port != kMsm8255QmuxPortCount;
-    if (!to_router && !to_dal && !to_qmux) HaltUnroutedSmdChannel(cid, rec);
+    if (!to_router && !to_dal && !to_diag && !to_qmux) HaltUnroutedSmdChannel(cid, rec);
 
     auto& mem = emu_.Get<EmulatedMemory>();
     const uint32_t kind =
         mem.ReadWord(rec + kAllocElmCtypeOff) & kSmdKindMask;
+    const bool packets = to_qmux || to_diag;
     const bool kind_matches =
-        to_qmux ? kind == kSmdKindPacket
+        packets ? kind == kSmdKindPacket
                 : kind == kSmdKindStream || kind == kSmdKindUnknown;
     if (!kind_matches) {
         emu_.Get<Fatal>().Die(
             "msm8255 modem peer: smd channel %u carries kind 0x%03X, and its "
-            "route reads %s", cid, kind, to_qmux ? "packets" : "a stream");
+            "route reads %s", cid, kind, packets ? "packets" : "a stream");
     }
     uint32_t fifo_pa = 0u;
     uint32_t half    = 0u;
@@ -345,10 +349,14 @@ void Msm8255ModemPeer::ServiceSmdData(uint32_t cid, uint32_t rec,
         } else if (to_dal) {
             sent = emu_.Get<Msm8255DalRemoteServer>().Answer(
                 in_pa, in_avail, out_stage.WriteBasePa(), out_cap, consumed);
-        } else {
+        } else if (to_diag) {
             sent = emu_.Get<Msm8255SmdPacketChannel>().Answer(
-                qmux_port, in_pa, in_avail, half, out_stage.WriteBasePa(), out_cap,
-                consumed);
+                emu_.Get<Msm8255DiagControlPeer>(), in_pa, in_avail, half,
+                out_stage.WriteBasePa(), out_cap, consumed);
+        } else {
+            Msm8255QmuxPortPackets port(emu_.Get<Msm8255QmuxPeer>(), qmux_port);
+            sent = emu_.Get<Msm8255SmdPacketChannel>().Answer(
+                port, in_pa, in_avail, half, out_stage.WriteBasePa(), out_cap, consumed);
         }
         if (consumed == 0u) break;
         if (sent != 0u) {
@@ -473,15 +481,8 @@ void Msm8255ModemPeer::OpenModemSmdHalf(uint32_t modem_half_pa) {
 }
 
 void Msm8255ModemPeer::RunProcComm() {
-    auto& smem = emu_.Get<Msm8255Smem>();
-    auto& mem  = emu_.Get<EmulatedMemory>();
-    const uint32_t cmd = mem.ReadWord(smem.SmemPa() + kAppCommandOff);
-    if (cmd == kPcomPowerDown) {
-        emu_.Get<Msm8255SystemPower>().PowerDown();
-        return;
-    }
-    emu_.Get<Fatal>().Die(
-        "msm8255 modem peer: proc_comm command %u is not modeled", cmd);
+    const uint32_t smem = emu_.Get<Msm8255Smem>().SmemPa();
+    emu_.Get<Msm8255ProcComm>().Run(emu_.Get<EmulatedMemory>().ReadWord(smem + kAppCommandOff));
 }
 
 REGISTER_SERVICE(Msm8255ModemPeer);

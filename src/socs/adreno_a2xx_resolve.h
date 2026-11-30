@@ -21,6 +21,7 @@ public:
         bool                         defer_clears  = false;
         const AdrenoA2xxResolveCopy* copy          = nullptr;
         uint8_t*                     target        = nullptr;
+        bool                         tiled         = false;
         uint32_t                     target_base   = 0;
         uint32_t                     target_pitch  = 0;
         uint32_t                     offset_x      = 0;
@@ -50,6 +51,7 @@ private:
         std::array<std::array<uint8_t, 256>, 4> value{};
     };
 
+    uint64_t Address(const Rows& rows, int x, int y) const;
     void Pixel(const Rows& rows, const uint8_t* from, uint8_t* destination) const;
     void Clear(const Rows& rows, AdrenoA2xxPixelWrites& out, uint8_t* cleared) const;
 

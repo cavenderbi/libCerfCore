@@ -22,6 +22,7 @@ public:
     static constexpr uint32_t kUnitFir         = 0u;
     static constexpr uint32_t kUnitMn          = 1u;
     static constexpr uint32_t kUnitPixelRepeat = 2u;
+    static constexpr uint32_t kQseedTapBits    = 12u;
 
     using Taps            = std::array<std::array<int32_t, 4>, kPhases>;
     using CoefficientRead = std::function<uint32_t(uint32_t word)>;
@@ -33,7 +34,7 @@ public:
         Taps     taps;
     };
 
-    static Taps SelectTaps(const CoefficientRead& coefficient, uint32_t select);
+    static Taps SelectTaps(const CoefficientRead& coefficient, uint32_t select, uint32_t tap_bits);
     void Scale(const std::vector<PlaneSample>& src, uint32_t src_w, uint32_t src_h, const Axis& ax,
                const Axis& ay, uint32_t dst_w, uint32_t dst_h, std::vector<PlaneSample>& columns,
                std::vector<PlaneSample>& out);

@@ -94,7 +94,4 @@ inline constexpr uint32_t kPipeQseedTableEnd = 0xAFFCu;
 inline constexpr uint32_t kHistogram     = 0x95000u;
 inline constexpr uint32_t kHistogramSize = 0x400u;
 
-inline constexpr std::array<uint32_t, 4> kBpcBits      = {4u, 5u, 6u, 8u};
-inline constexpr std::array<uint32_t, 4> kBpcAlphaBits = {1u, 4u, 6u, 8u};
-
 }

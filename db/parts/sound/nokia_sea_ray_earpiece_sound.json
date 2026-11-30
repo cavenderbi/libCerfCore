@@ -1,0 +1,1 @@
+{ "name": "Earpiece", "supported": false, "connections": [{ "board_family_ids": ["nokia_sea_ray"] }] }

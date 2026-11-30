@@ -29,8 +29,8 @@ constexpr uint32_t kVertexFetchUnit     = 0x0E1Eu;
 constexpr uint32_t kBooleansAndLoops    = 0x4900u;
 constexpr uint32_t kBooleanAndLoopWords = 8u + 32u;
 constexpr uint32_t kBinZShift           = 6u;
-constexpr uint32_t kBinZBeforeNear      = 0u;
-constexpr uint32_t kBinZBeyondFar       = 3u;
+constexpr uint32_t kBinZFirstInside     = 1u;
+constexpr uint32_t kBinZLastInside      = 2u;
 constexpr unsigned kVertexKillExport    = 63u;
 constexpr uint32_t kVertexKillBits      = 0x7FFFFFFFu;
 
@@ -271,12 +271,11 @@ void AdrenoA2xxDraw::Draw(const AdrenoA2xxPacket& packet,
         for (unsigned shift : {0u, 3u})
             if (((low->second >> shift) & 7u) > ((high->second >> shift) & 7u))
                 Reject("reversed bin bounds", low->second);
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint32_t z = uint32_t(bin_bytes[i]) >> kBinZShift;
-            if (z == kBinZBeforeNear || z == kBinZBeyondFar) Reject("unsupported bin Z code", bin_bytes[i]);
-        }
         for (uint32_t i = 2; i < count; i += primitive == 4u ? 3u : 1u) {
-            bool overlap = true;
+            const uint32_t za = uint32_t(bin_bytes[i-2]) >> kBinZShift;
+            const uint32_t zb = uint32_t(bin_bytes[i-1]) >> kBinZShift;
+            const uint32_t zc = uint32_t(bin_bytes[i]) >> kBinZShift;
+            bool overlap = std::max({za,zb,zc}) >= kBinZFirstInside && std::min({za,zb,zc}) <= kBinZLastInside;
             for (unsigned shift : {0u, 3u}) {
                 const unsigned a = (bin_bytes[i-2] >> shift) & 7u;
                 const unsigned b = (bin_bytes[i-1] >> shift) & 7u;

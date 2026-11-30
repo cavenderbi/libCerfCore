@@ -1,0 +1,5 @@
+{
+  "part_picker": true,
+  "generic_part_id": "emmc",
+  "enum_values": [{ "part_id": "sk_hynix_h26m52002ckr" }, { "part_id": "toshiba_thgbm4g7d2hbain" }]
+}

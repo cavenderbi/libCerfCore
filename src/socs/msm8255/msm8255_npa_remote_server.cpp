@@ -25,6 +25,7 @@ constexpr uint32_t kNpaResult = 0u;
 
 constexpr uint32_t kProcDefineNode     = 2u;
 constexpr uint32_t kProcCreateClient   = 3u;
+constexpr uint32_t kProcDestroyClient  = 5u;
 constexpr uint32_t kProcIssueRequest   = 6u;
 constexpr uint32_t kProcDefineResource = 22u;
 
@@ -33,6 +34,7 @@ constexpr uint32_t kClientTypeMax = 9u;
 constexpr uint32_t kDefineResultWords = 1u;
 
 constexpr uint32_t kIssueRequestPayloadBytes = kPacmarkBytes + kCallArgsOff + 12u;
+constexpr uint32_t kDestroyClientPayloadBytes = kPacmarkBytes + kCallArgsOff + 4u;
 
 constexpr uint32_t kReqArgHandleOff   = kCallArgsOff +  0u;
 constexpr uint32_t kReqArgRequestOff  = kCallArgsOff +  4u;
@@ -82,7 +84,7 @@ uint32_t Msm8255NpaRemoteServer::AnswerCall(const uint8_t* payload, uint32_t siz
     const Msm8255OncrpcCall call = codec.ParseCall(*this, payload, size);
 
     if (call.proc != kProcDefineNode && call.proc != kProcDefineResource &&
-        call.proc != kProcCreateClient && call.proc != kProcIssueRequest) {
+        call.proc != kProcCreateClient && call.proc != kProcIssueRequest && call.proc != kProcDestroyClient) {
         emu_.Get<Fatal>().Die(
             "msm8255 npa remote server: rpc procedure %u with a %u-byte payload "
             "is not modeled", call.proc, size);
@@ -94,6 +96,12 @@ uint32_t Msm8255NpaRemoteServer::AnswerCall(const uint8_t* payload, uint32_t siz
     }
     if (call.proc == kProcIssueRequest) {
         return AnswerIssueRequest(call, size, reply);
+    }
+    if (call.proc == kProcDestroyClient) {
+        codec.RequireCallBytes(*this, call.proc, size, kDestroyClientPayloadBytes);
+        emu_.Get<Msm8255NpaClients>().DestroyClient(codec.CallWord(call, kCallArg0Off));
+        const uint32_t results[kDefineResultWords] = {kNpaResult};
+        return codec.WriteAcceptedReply(reply, results, kDefineResultWords);
     }
 
     uint32_t callback = 0u;

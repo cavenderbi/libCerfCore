@@ -51,7 +51,7 @@ Msm8255OncrpcCall Msm8255OncrpcCodec::ParseCall(const Msm8255RpcServer& server,
             "Service '%s': rpc message type %u version %u is not modeled",
             typeid(server).name(), type, rpcv);
     }
-    if (prog != server.ServerProg() || vers != server.ServerVers()) {
+    if (prog != server.ServerProg() || !server.ServesVers(vers)) {
         emu_.Get<Fatal>().Die(
             "Service '%s': rpc call prog 0x%08X vers 0x%08X is not modeled",
             typeid(server).name(), prog, vers);

@@ -122,7 +122,7 @@ void Msm8255MdpFrameTiming::Start(uint32_t block, uint32_t link_bytes, uint32_t 
     Transfer& t       = transfers_[block];
     auto&     enables = emu_.Get<Msm8255ClockEnables>();
     enables.RequireRunning(kMsm8255PmdhClock, "mdp frame timing", "sends a frame over the mddi link");
-    const uint64_t khz = emu_.Get<Msm8255ClockRates>().ReportClockFreqKhz(kMsm8255PmdhClock);
+    const uint64_t khz = emu_.Get<Msm8255ClockRates>().GrantedClockHz(kMsm8255PmdhClock) / kMsm8255HzPerKhz;
     t.link_ns   = (uint64_t(link_bytes) * kLinkNsPerByteKhz + khz - 1u) / khz;
     t.done_bits = done_bits;
     if (!TearEnabled(block)) {

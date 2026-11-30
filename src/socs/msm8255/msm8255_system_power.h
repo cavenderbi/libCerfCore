@@ -11,6 +11,7 @@ public:
     using Service::Service;
 
     virtual void PowerDown() = 0;
+    virtual void ResetChip() = 0;
     virtual void ConfigurePowerKeyReset(uint32_t hold_ms, bool power_off) = 0;
 };
 

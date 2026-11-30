@@ -1,5 +1,6 @@
 #include "msm8255_smem.h"
 
+#include "msm8255_hw_platform.h"
 #include "msm8255_ram_partitions.h"
 
 #include <cerfcore/boards/board_context.h>
@@ -104,13 +105,19 @@ constexpr const char* kDalBusNames[] = {"PMIC_SSBI", "CODEC_SSBI"};
 constexpr uint32_t kDalBusCount =
     static_cast<uint32_t>(sizeof(kDalBusNames) / sizeof(kDalBusNames[0]));
 
+constexpr uint32_t kDalPlatformBytes      = 0x28u;
+constexpr uint32_t kDalPlatformFlags      = 0x10000u;
+constexpr char     kDalPlatformName[]     = "HW_PLATFORM";
+constexpr uint32_t kDalPlatformTypeOff    = 0x20u;
+constexpr uint32_t kDalPlatformVersionOff = 0x24u;
+
 constexpr uint32_t kDalLockBytes = 48u;
 constexpr uint32_t kDalLockFlags = 0x20000u;
 constexpr const char* kDalLockNames[] = {kMsm8255DalI2c1Lock, kMsm8255DalI2c2Lock};
 constexpr uint32_t kDalLockCount =
     static_cast<uint32_t>(sizeof(kDalLockNames) / sizeof(kDalLockNames[0]));
 
-static_assert(kDalHdrBytes + kDalBusCount * kDalBusBytes +
+static_assert(kDalHdrBytes + kDalBusCount * kDalBusBytes + kDalPlatformBytes +
                   kDalLockCount * kDalLockBytes <= kDalArenaBytes,
               "the seeded dal records must fit the mapped arena page");
 
@@ -336,6 +343,10 @@ void Msm8255Smem::SeedDalGlobalContext() {
         mem.WriteWord(rec + kDalCtxtPoweredOff, kDalCtxtPowered);
         rec = AppendDalRecord(rec, kDalBusNames[i], kDalBusBytes, kDalBusFlags);
     }
+    const auto& platform = emu_.Get<Msm8255HwPlatform>();
+    mem.WriteWord(rec + kDalPlatformTypeOff, platform.PlatformType());
+    mem.WriteWord(rec + kDalPlatformVersionOff, platform.PlatformVersion());
+    rec = AppendDalRecord(rec, kDalPlatformName, kDalPlatformBytes, kDalPlatformFlags);
     for (uint32_t i = 0; i < kDalLockCount; ++i) {
         rec = AppendDalRecord(rec, kDalLockNames[i], kDalLockBytes, kDalLockFlags);
     }

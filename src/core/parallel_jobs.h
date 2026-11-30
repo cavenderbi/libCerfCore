@@ -19,9 +19,25 @@ public:
     void OnReady() override;
     void OnShutdown() override;
 
+    static constexpr uint32_t kRowBandsPerLane = 4u;
+
+    struct RowBand {
+        uint32_t begin;
+        uint32_t end;
+    };
+
+    static constexpr RowBand BandRows(uint32_t rows, uint32_t bands, uint32_t index) {
+        return {static_cast<uint32_t>(uint64_t(rows) * index / bands),
+                static_cast<uint32_t>(uint64_t(rows) * (index + 1u) / bands)};
+    }
+
+    using RowBandJob = std::function<void(uint32_t band, uint32_t begin, uint32_t end)>;
+
     void     Require();
     uint32_t Lanes() const;
+    uint32_t RowBands(uint32_t rows) const;
     void     Run(uint32_t jobs, const std::function<void(uint32_t)>& job);
+    void     RunRowBands(uint32_t rows, const RowBandJob& job);
 
 private:
     struct Batch {

@@ -1,0 +1,5 @@
+{
+  "name": "Qualcomm MSM8255 modem",
+  "supported": false,
+  "connections": [{ "board_family_ids": ["nokia_sea_ray"] }]
+}

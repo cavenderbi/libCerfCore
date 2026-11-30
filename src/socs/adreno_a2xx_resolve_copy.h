@@ -16,6 +16,7 @@ public:
     uint32_t DestBase() const { return dest_base_; }
     uint32_t DestPitch() const { return dest_pitch_ * 32u; }
     uint32_t DestColorInfo() const { return (dest_info_ & 0x300u) << 1; }
+    bool     DestTiled() const { return (dest_info_ & kDestLinear) == 0u; }
     uint32_t ColorMask() const { return (dest_info_ >> 14) & 15u; }
     uint32_t OffsetX() const { return dest_offset_ & 8191u; }
     uint32_t OffsetY() const { return (dest_offset_ >> 13) & 8191u; }
@@ -30,6 +31,7 @@ public:
     std::array<uint8_t, 4> ClearedDepth(const uint8_t* old_pixel) const;
 
 private:
+    static constexpr uint32_t kDestLinear        = 0x8u;
     static constexpr uint32_t kDepthClearEnable  = 0x8u;
     static constexpr uint32_t kClearMaskShift    = 4u;
     static constexpr uint32_t kClearMaskAllBytes = 0xFu;

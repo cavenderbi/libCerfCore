@@ -19,6 +19,11 @@ constexpr uint8_t kBankShift  = 4u;
 constexpr uint8_t kBankMask   = 0x7u;
 constexpr uint8_t kDataMask   = 0xFu;
 
+constexpr uint32_t kBankDirection = 1u;
+constexpr uint8_t  kDirShift      = 2u;
+constexpr uint8_t  kDirMask       = 0x3u;
+constexpr uint8_t  kDirOutput     = 0x2u;
+
 }  // namespace
 
 bool Pm8058Gpio::ShouldRegister() {
@@ -56,9 +61,14 @@ void Pm8058Gpio::WriteReg(uint16_t reg, uint8_t value) {
 
     if ((value & kWrite) != 0u) {
         bank_data_[gpio][bank] = (uint8_t)(value & kDataMask);
+        config_listeners_.Call();
     } else {
         read_bank_[gpio] = (uint8_t)bank;
     }
+}
+
+bool Pm8058Gpio::DrivesOutput(uint32_t gpio) const {
+    return ((bank_data_[gpio][kBankDirection] >> kDirShift) & kDirMask) == kDirOutput;
 }
 
 void Pm8058Gpio::SaveState(StateWriter& w) {

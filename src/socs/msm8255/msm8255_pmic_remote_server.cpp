@@ -25,6 +25,8 @@ constexpr uint32_t kProcVregSetLevel             = 3u;
 constexpr uint32_t kProcSetLedIntensity          = 16u;
 constexpr uint32_t kProcSecureMppConfigDigitalIn = 44u;
 constexpr uint32_t kProcHsedEnable               = 66u;
+constexpr uint32_t kProcHighCurrentLedCurrent    = 67u;
+constexpr uint32_t kProcHighCurrentLedMode       = 69u;
 constexpr uint32_t kProcLowCurrentLedExtSignal   = 71u;
 constexpr uint32_t kProcLowCurrentLedCurrent     = 72u;
 
@@ -42,6 +44,8 @@ constexpr uint32_t kMppDbusLast  = 3u;
 constexpr uint32_t kLedTypeCount    = 2u;
 constexpr uint32_t kHsedControllers = 3u;
 constexpr uint32_t kHsedEnableLast  = 3u;
+constexpr uint32_t kHighCurrentLeds  = 3u;
+constexpr uint32_t kFlashLedModeLast = 3u;
 constexpr uint32_t kLowCurrentLeds  = 3u;
 constexpr uint32_t kExtSignalLast   = 7u;
 constexpr uint32_t kByteMax         = 0xFFu;
@@ -76,6 +80,8 @@ public:
             mpp_dbus_.fill(0u);
             led_intensity_.fill(0u);
             hsed_enable_.fill(0u);
+            high_led_current_ma_.fill(0u);
+            high_led_mode_.fill(0u);
             low_led_signal_.fill(0u);
             low_led_current_ma_.fill(0u);
         });
@@ -96,6 +102,8 @@ public:
         w.Write("pmic_mpp_dbus", mpp_dbus_);
         w.Write("pmic_led_intensity", led_intensity_);
         w.Write("pmic_hsed_enable", hsed_enable_);
+        w.Write("pmic_high_led_current_ma", high_led_current_ma_);
+        w.Write("pmic_high_led_mode", high_led_mode_);
         w.Write("pmic_low_led_signal", low_led_signal_);
         w.Write("pmic_low_led_current_ma", low_led_current_ma_);
     }
@@ -106,6 +114,8 @@ public:
         r.Read("pmic_mpp_dbus", mpp_dbus_);
         r.Read("pmic_led_intensity", led_intensity_);
         r.Read("pmic_hsed_enable", hsed_enable_);
+        r.Read("pmic_high_led_current_ma", high_led_current_ma_);
+        r.Read("pmic_high_led_mode", high_led_mode_);
         r.Read("pmic_low_led_signal", low_led_signal_);
         r.Read("pmic_low_led_current_ma", low_led_current_ma_);
     }
@@ -121,6 +131,8 @@ private:
     std::array<uint32_t, kMppCount>        mpp_dbus_{};
     std::array<uint32_t, kLedTypeCount>    led_intensity_{};
     std::array<uint32_t, kHsedControllers> hsed_enable_{};
+    std::array<uint32_t, kHighCurrentLeds> high_led_current_ma_{};
+    std::array<uint32_t, kHighCurrentLeds> high_led_mode_{};
     std::array<uint32_t, kLowCurrentLeds>  low_led_signal_{};
     std::array<uint32_t, kLowCurrentLeds>  low_led_current_ma_{};
 };
@@ -200,6 +212,21 @@ uint32_t Msm8255PmicRemoteServer::AnswerCall(const uint8_t* payload, uint32_t si
         const uint32_t enable     = codec.CallWord(call, kArg1Off);
         RequireArgs(call, controller, kHsedControllers, enable, kHsedEnableLast);
         hsed_enable_[controller] = enable;
+        break;
+    }
+    case kProcHighCurrentLedCurrent: {
+        codec.RequireCallBytes(*this, call.proc, size, kTwoArgPayloadBytes);
+        const uint32_t led        = codec.CallWord(call, kArg0Off);
+        const uint32_t current_ma = codec.CallWord(call, kArg1Off);
+        RequireArgs(call, led, kHighCurrentLeds, current_ma, kHalfMax);
+        high_led_current_ma_[led] = current_ma;
+        break;
+    }
+    case kProcHighCurrentLedMode: {
+        codec.RequireCallBytes(*this, call.proc, size, kTwoArgPayloadBytes);
+        const uint32_t led = codec.CallWord(call, kArg0Off), mode = codec.CallWord(call, kArg1Off);
+        RequireArgs(call, led, kHighCurrentLeds, mode, kFlashLedModeLast);
+        high_led_mode_[led] = mode;
         break;
     }
     case kProcLowCurrentLedExtSignal: {

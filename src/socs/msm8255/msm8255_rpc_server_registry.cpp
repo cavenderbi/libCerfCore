@@ -45,13 +45,14 @@ void Msm8255RpcServerRegistry::Register(Msm8255RpcServer* server) {
             }
         }
 
-        if (server->ServerProg() == other->ServerProg() &&
-            server->ServerVers() == other->ServerVers()) {
+        uint32_t vers[2]    = {server->ServerVers(), 0u};
+        const uint32_t vers_count = server->SecondServerVers(vers[1]) ? 2u : 1u;
+        for (uint32_t i = 0; i < vers_count; ++i) {
+            if (server->ServerProg() != other->ServerProg() || !other->ServesVers(vers[i])) continue;
             emu_.Get<Fatal>().Die(
                 "msm8255 rpc server registry: '%s' and '%s' both host prog "
                 "0x%08X vers 0x%08X", typeid(*server).name(),
-                typeid(*other).name(), server->ServerProg(),
-                server->ServerVers());
+                typeid(*other).name(), server->ServerProg(), vers[i]);
         }
     }
 

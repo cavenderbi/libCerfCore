@@ -4,6 +4,7 @@
 #include "msm8255_mdp_pipe_color.h"
 #include "msm8255_mdp_pipe_fetch.h"
 #include "msm8255_mdp_regs.h"
+#include "msm8255_reg_fields.h"
 #include "../../core/parallel_jobs.h"
 
 #include <cerfcore/boards/board_context.h>
@@ -26,7 +27,6 @@ constexpr uint32_t kStageUnused    = 0u;
 constexpr uint32_t kStageBase      = 1u;
 constexpr uint32_t kStageFirst     = 2u;
 constexpr uint32_t kStageIds       = 8u;
-constexpr uint32_t kRowBandsPerLane = 4u;
 
 constexpr uint32_t kOpFgInv    = 1u << 2;
 constexpr uint32_t kOpFgMod    = 1u << 3;
@@ -94,8 +94,8 @@ bool Msm8255MdpMixer::Matches(const Key& key, const Msm8255MdpPixel& p) {
 const Msm8255MdpMixer::Frame& Msm8255MdpMixer::Compose(const Msm8255MdpRegisterRead& reg) {
     auto& fatal = emu_.Get<Fatal>();
     const uint32_t size = reg(kOvlp0 + kOvlpSize);
-    frame_.width  = size & 0xFFFFu;
-    frame_.height = size >> 16;
+    frame_.width  = msm8255_reg_fields::Low(size);
+    frame_.height = msm8255_reg_fields::High(size);
     if (frame_.width == 0u || frame_.height == 0u) {
         fatal.Die("msm8255 mdp mixer: overlay 0 size %08X", size);
     }
@@ -169,11 +169,8 @@ void Msm8255MdpMixer::Blend(const Msm8255MdpRegisterRead& reg, uint32_t pipe, ui
          Weight(bg_type, (op & kOpBgInv) != 0u, (op & kOpBgMod) != 0u, bg_const, fg_const, bg_const,
                 0u, 0u) == 0u);
     const bool keep_fg_alpha = stage == kStageBase || co3 == kCo3FgAlpha;
-    auto& jobs = emu_.Get<ParallelJobs>();
-    const uint32_t bands = std::min(dst.h, jobs.Lanes() * kRowBandsPerLane);
-    const std::function<void(uint32_t)> band = [&](uint32_t index) {
-        const uint32_t y_end = static_cast<uint32_t>(uint64_t(dst.h) * (index + 1u) / bands);
-        for (uint32_t y = static_cast<uint32_t>(uint64_t(dst.h) * index / bands); y < y_end; ++y) {
+    emu_.Get<ParallelJobs>().RunRowBands(dst.h, [&](uint32_t, uint32_t y_begin, uint32_t y_end) {
+        for (uint32_t y = y_begin; y < y_end; ++y) {
             Msm8255MdpPixel* line = frame_.pixels.data() + size_t(dst.y + y) * frame_.width + dst.x;
             const Msm8255MdpSample* src = samples_.data() + size_t(y) * dst.w;
             for (uint32_t x = 0; x < dst.w; ++x) {
@@ -196,8 +193,7 @@ void Msm8255MdpMixer::Blend(const Msm8255MdpRegisterRead& reg, uint32_t pipe, ui
                                      PlaneMix(fg.b, fa, bg.b, ba, kPixelMax), keep_fg_alpha ? fg.a : bg.a};
             }
         }
-    };
-    jobs.Run(bands, band);
+    });
 }
 
 REGISTER_SERVICE(Msm8255MdpMixer);

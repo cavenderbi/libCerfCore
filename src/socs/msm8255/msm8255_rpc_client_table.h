@@ -35,6 +35,13 @@ public:
         return &clients_.back();
     }
 
+    Client* AddResident(uint32_t id) {
+        Client client{};
+        client.id = id;
+        clients_.push_back(client);
+        return &clients_.back();
+    }
+
     Client* Find(uint32_t id) {
         const auto it = std::find_if(clients_.begin(), clients_.end(),
                                      [id](const Client& c) { return c.id == id; });

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "msm8255_rpc_server.h"
+#include "../../execution/guest_cycle_clock.h"
 
 #include <cstdint>
 #include <vector>
@@ -47,8 +48,15 @@ private:
                              const Msm8255OncrpcRoute& reply);
     uint32_t AnswerCommand(uint32_t proc, const std::vector<uint32_t>& args);
     void     ApplyPowerKeyResetThreshold(uint32_t value);
+    void     OnKeyThresholdExpired();
+    void     SendKeyEvent(uint32_t code, uint32_t parm);
 
-    Subscriber subscribers_[2]{};
+    Subscriber              subscribers_[2]{};
+    GuestCycleClock*        clock_            = nullptr;
+    GuestCycleClock::Event* threshold_event_  = nullptr;
+    uint32_t                key_threshold_ms_ = 0u;
+    bool                    end_key_down_     = false;
+    bool                    power_key_down_   = false;
 };
 
 }

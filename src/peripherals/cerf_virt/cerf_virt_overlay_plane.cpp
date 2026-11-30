@@ -109,7 +109,8 @@ QseedScaler::Axis VgAxis(uint32_t src, uint32_t dst, uint32_t select) {
     if (src == dst) return {QseedScaler::kUnitPixelRepeat, kPlanePhaseOne, false, {}};
     const uint32_t unit = kVgFirScale * dst >= src ? QseedScaler::kUnitFir : QseedScaler::kUnitMn;
     return {unit, static_cast<uint32_t>((uint64_t{src} << kPlanePhaseBits) / dst), false,
-            QseedScaler::SelectTaps([](uint32_t word) { return kQseedCoefficients[word]; }, select)};
+            QseedScaler::SelectTaps([](uint32_t word) { return kQseedCoefficients[word]; }, select,
+                                    QseedScaler::kQseedTapBits)};
 }
 
 }

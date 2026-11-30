@@ -40,6 +40,9 @@ public:
                           uint32_t dst_w, uint32_t dst_h, uint32_t step_x, uint32_t step_y, bool lerp,
                           bool flip_x, bool flip_y, std::vector<PlaneSample>& out);
 
+    void RotateFlip(const std::vector<PlaneSample>& in, uint32_t out_w, uint32_t out_h, bool rot90,
+                    bool flip_lr, bool flip_ud, std::vector<PlaneSample>& out);
+
     static PlaneSample Unpack(const uint8_t* src, const PlaneLayout& l, uint32_t phase);
 };
 

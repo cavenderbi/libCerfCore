@@ -1,6 +1,7 @@
 #include "adreno_a2xx_resolve.h"
 #include "adreno_a2xx_dither.h"
 #include "adreno_a2xx_socs.h"
+#include "adreno_a2xx_tiling.h"
 #include <cerfcore/boards/board_context.h>
 #include <cerfcore/core/byte_order.h>
 #include <cerfcore/core/cerf_emulator.h>
@@ -46,6 +47,12 @@ void AdrenoA2xxResolve::Prepare(uint32_t format, uint32_t swap, uint32_t target_
     }
 }
 
+uint64_t AdrenoA2xxResolve::Address(const Rows& rows, int x, int y) const {
+    const uint32_t dx = uint32_t(x) + rows.offset_x, dy = uint32_t(y) + rows.offset_y;
+    if (rows.tiled) return AdrenoA2xxTiledAddress(rows.target_base, rows.target_pitch, rows.bytes, dx, dy);
+    return uint64_t(rows.target_base) + (uint64_t(dy) * rows.target_pitch + dx) * rows.bytes;
+}
+
 void AdrenoA2xxResolve::Pixel(const Rows& rows, const uint8_t* from, uint8_t* destination) const {
     std::array<uint8_t,4> pixel{};
     AdrenoA2xxCopyPixelBytes(pixel.data(),destination,rows.bytes);
@@ -85,7 +92,7 @@ void AdrenoA2xxResolve::Row(const Rows& rows, AdrenoA2xxPixelWrites& out, Adreno
         uint8_t* cleared = rows.clear ? rows.clear+rows.clear_layout->Offset(uint32_t(x),uint32_t(y)) : nullptr;
         const uint64_t address = (row+uint64_t(x))*bytes;
         const uint32_t run_bytes = uint32_t(run)*bytes;
-        uint8_t* destination = rows.target ? rows.target+address :
+        uint8_t* destination = rows.tiled ? nullptr : rows.target ? rows.target+address :
             memory_->CachedWrite(targets,uint64_t(rows.target_base)+address,run_bytes,*rows.mmu);
         const bool clear_disjoint = cleared == nullptr || rows.defer_clears ||
             cleared + size_t(run)*clear_bytes <= from || from + run_bytes <= cleared;
@@ -104,10 +111,9 @@ void AdrenoA2xxResolve::Row(const Rows& rows, AdrenoA2xxPixelWrites& out, Adreno
                 Clear(rows,out,cleared);
                 cleared += clear_bytes;
             }
-            const uint64_t pixel_address = (row+uint64_t(x))*bytes;
             AdrenoA2xxSpan span;
-            uint8_t* const pixel_destination = rows.target ? rows.target+pixel_address :
-                memory_->CachedOrSpanWrite(targets,uint64_t(rows.target_base)+pixel_address,bytes,*rows.mmu,span);
+            uint8_t* const pixel_destination = rows.target ? rows.target+(row+uint64_t(x))*bytes :
+                memory_->CachedOrSpanWrite(targets,Address(rows,x,y),bytes,*rows.mmu,span);
             Pixel(rows,source.data(),pixel_destination);
             ++out.written;
         }

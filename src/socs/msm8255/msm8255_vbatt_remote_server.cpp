@@ -41,7 +41,10 @@ constexpr uint32_t kProcDeregister = 5u;
 constexpr uint32_t kProcReadMv     = 12u;
 constexpr uint32_t kProcFilter     = 14u;
 
-constexpr uint32_t kResultSuccessful = 0u;
+constexpr uint32_t kResultSuccessful         = 0u;
+constexpr uint32_t kResultDeregisterFailed   = 4u;
+constexpr uint32_t kResultModifyFailed       = 8u;
+constexpr uint32_t kResultSetFilterFailed    = 32u;
 
 constexpr uint32_t kDirVoltageUp      = 0u;
 constexpr uint32_t kDirVoltageDown    = 1u;
@@ -135,7 +138,8 @@ private:
                           const Msm8255OncrpcRoute& reply);
 
     uint32_t Arg(const Msm8255OncrpcCall& call, uint32_t index);
-    VbattClient& RequireClient(uint32_t proc, uint32_t handle);
+    VbattClient* FindClient(uint32_t handle);
+    uint32_t WriteResult(const Msm8255OncrpcRoute& reply, uint32_t result);
     void RequireCondition(uint32_t proc, uint32_t voltage_mv, uint32_t direction) const;
 
     void     OnHostRequest();
@@ -233,14 +237,15 @@ uint32_t Msm8255VbattRemoteServer::Arg(const Msm8255OncrpcCall& call, uint32_t i
     return emu_.Get<Msm8255OncrpcCodec>().CallWord(call, kCallArgsOff + index * kWord);
 }
 
-VbattClient& Msm8255VbattRemoteServer::RequireClient(uint32_t proc,
-                                                     uint32_t handle) {
-    if (handle >= kClientSlots || clients_[handle].in_use == 0u) {
-        emu_.Get<Fatal>().Die(
-            "msm8255 vbatt remote server: procedure %u names handle %u, which "
-            "no registered client holds", proc, handle);
-    }
-    return clients_[handle];
+VbattClient* Msm8255VbattRemoteServer::FindClient(uint32_t handle) {
+    if (handle >= kClientSlots || clients_[handle].in_use == 0u) return nullptr;
+    return &clients_[handle];
+}
+
+uint32_t Msm8255VbattRemoteServer::WriteResult(const Msm8255OncrpcRoute& reply,
+                                               uint32_t result) {
+    const uint32_t results[1] = {result};
+    return emu_.Get<Msm8255OncrpcCodec>().WriteAcceptedReply(reply, results, 1u);
 }
 
 void Msm8255VbattRemoteServer::RequireCondition(uint32_t proc,
@@ -318,20 +323,22 @@ uint32_t Msm8255VbattRemoteServer::AnswerModify(const Msm8255OncrpcCall& call,
         emu_.Get<Fatal>().Die(
             "msm8255 vbatt remote server: modify carries handle word %u", handle);
     }
-    VbattClient& client = RequireClient(call.proc, handle);
     RequireCondition(call.proc, voltage_mv, direction);
+    VbattClient* client = FindClient(handle);
+    if (!client) {
+        return WriteResult(reply, UnissuedClient(call.proc, handle, kResultModifyFailed));
+    }
 
-    client.voltage_mv    = voltage_mv;
-    client.direction     = direction;
-    client.callback_id   = callback_id;
-    client.callback_data = callback_data;
-    client.self_pid      = reply.self_pid;
-    client.peer_pid      = reply.peer_pid;
-    client.peer_cid      = reply.peer_cid;
-    client.state         = Observe(client);
+    client->voltage_mv    = voltage_mv;
+    client->direction     = direction;
+    client->callback_id   = callback_id;
+    client->callback_data = callback_data;
+    client->self_pid      = reply.self_pid;
+    client->peer_pid      = reply.peer_pid;
+    client->peer_cid      = reply.peer_cid;
+    client->state         = Observe(*client);
     emu_.Get<Msm8255ModemCallbacks>().CancelUnsentOf(kVbattCbProg, handle + 1u);
-    const uint32_t results[1] = {kResultSuccessful};
-    return emu_.Get<Msm8255OncrpcCodec>().WriteAcceptedReply(reply, results, 1u);
+    return WriteResult(reply, kResultSuccessful);
 }
 
 uint32_t Msm8255VbattRemoteServer::AnswerDeregister(const Msm8255OncrpcCall& call,
@@ -345,10 +352,13 @@ uint32_t Msm8255VbattRemoteServer::AnswerDeregister(const Msm8255OncrpcCall& cal
             "msm8255 vbatt remote server: deregister carries handle word %u",
             handle);
     }
-    RequireClient(call.proc, handle) = VbattClient{};
+    VbattClient* client = FindClient(handle);
+    if (!client) {
+        return WriteResult(reply, UnissuedClient(call.proc, handle, kResultDeregisterFailed));
+    }
+    *client = VbattClient{};
     emu_.Get<Msm8255ModemCallbacks>().CancelUnsentOf(kVbattCbProg, handle + 1u);
-    const uint32_t results[1] = {kResultSuccessful};
-    return emu_.Get<Msm8255OncrpcCodec>().WriteAcceptedReply(reply, results, 1u);
+    return WriteResult(reply, kResultSuccessful);
 }
 
 uint32_t Msm8255VbattRemoteServer::AnswerFilter(const Msm8255OncrpcCall& call,
@@ -365,11 +375,13 @@ uint32_t Msm8255VbattRemoteServer::AnswerFilter(const Msm8255OncrpcCall& call,
             "msm8255 vbatt remote server: filter of handle word %u with enable "
             "word %u and filter word %u is not modeled", handle, enable, filter);
     }
-    VbattClient& client = RequireClient(call.proc, handle);
-    client.filter_on = enable;
-    client.filter    = filter;
-    const uint32_t results[1] = {kResultSuccessful};
-    return emu_.Get<Msm8255OncrpcCodec>().WriteAcceptedReply(reply, results, 1u);
+    VbattClient* client = FindClient(handle);
+    if (!client) {
+        return WriteResult(reply, UnissuedClient(call.proc, handle, kResultSetFilterFailed));
+    }
+    client->filter_on = enable;
+    client->filter    = filter;
+    return WriteResult(reply, kResultSuccessful);
 }
 
 void Msm8255VbattRemoteServer::SaveState(StateWriter& w) {

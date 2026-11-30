@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cerfcore/core/callback_list.h>
 #include <cerfcore/core/service.h>
 
 #include <cstdint>
@@ -31,14 +32,18 @@ public:
     uint8_t ReadReg(uint16_t reg);
     void    WriteReg(uint16_t reg, uint8_t value);
 
+    bool DrivesOutput(uint32_t gpio) const;
+    void AddConfigListener(CallbackList<>::Callback listener) { config_listeners_.Add(std::move(listener)); }
+
     void SaveState(StateWriter& w);
     void RestoreState(StateReader& r);
 
 private:
     void Reset();
 
-    uint8_t bank_data_[kGpios][kBanks] = {};
-    uint8_t read_bank_[kGpios]         = {};
+    uint8_t        bank_data_[kGpios][kBanks] = {};
+    uint8_t        read_bank_[kGpios]         = {};
+    CallbackList<> config_listeners_;
 };
 
 }

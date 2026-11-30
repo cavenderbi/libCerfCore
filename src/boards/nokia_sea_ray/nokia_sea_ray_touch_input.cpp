@@ -1,6 +1,4 @@
-#include "../../core/board_parts.h"
-#include "../../peripherals/atmel_mxt224e/atmel_mxt224e_part_id.h"
-#include "../../peripherals/atmel_mxt224e/atmel_mxt224e_touchscreen.h"
+#include "../../peripherals/atmel_maxtouch/maxtouch_touchscreen.h"
 #include "../../peripherals/touch/host_pen_target_touch_input.h"
 
 #include <cerfcore/boards/board_context.h>
@@ -16,12 +14,11 @@ public:
     using HostPenTargetTouchInput::HostPenTargetTouchInput;
 
     bool ShouldRegister() override {
-        return emu_.Get<BoardContext>().GetBoardFamilyId() == BoardFamilyId::NokiaSeaRay &&
-               emu_.Get<BoardParts>().Has(PartId::AtmelMxt224e);
+        return emu_.Get<BoardContext>().GetBoardFamilyId() == BoardFamilyId::NokiaSeaRay;
     }
 
 protected:
-    HostPenTarget& Target() override { return emu_.Get<AtmelMxt224eTouchscreen>(); }
+    HostPenTarget& Target() override { return emu_.Get<MaxTouchTouchscreen>(); }
 };
 
 }

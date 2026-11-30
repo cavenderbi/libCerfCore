@@ -26,7 +26,6 @@ public:
                std::vector<Msm8255MdpSample>& out);
 
 private:
-    PlaneLayout ReadLayout(uint32_t format, uint32_t unpack, uint32_t pipe);
     static QseedScaler::Taps ReadTaps(const Msm8255MdpRegisterRead& reg, uint32_t pipe_base, uint32_t select);
     void ScaleVg(const Msm8255MdpRegisterRead& reg, uint32_t pipe, uint32_t op_mode,
                  uint32_t src_w, uint32_t src_h, uint32_t dst_w, uint32_t dst_h,

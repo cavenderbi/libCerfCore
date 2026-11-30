@@ -1,9 +1,11 @@
 #pragma once
 
+#include <cerfcore/core/callback_list.h>
 #include <cerfcore/core/service.h>
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 
 namespace cerfcore {
 
@@ -12,10 +14,13 @@ class StateWriter;
 
 inline constexpr uint32_t kMsm8255MdhIndexCount = 2u;
 inline constexpr uint32_t kMsm8255CameraClock   = 65u;
+inline constexpr uint32_t kMsm8255CsiClock      = 319u;
 inline constexpr uint32_t kMsm8255PmdhClock     = 115u;
 inline constexpr uint32_t kMsm8255MdpVsyncClock = 43u;
 inline constexpr uint32_t kMsm8255MdpVsyncHz    = 24576000u;
-inline constexpr uint32_t kMsm8255RatedClockCount = 5u;
+inline constexpr uint32_t kMsm8255Uart1dmClock  = 154u;
+inline constexpr uint32_t kMsm8255RatedClockCount = 7u;
+inline constexpr uint32_t kMsm8255HzPerKhz        = 1000u;
 
 class Msm8255ClockRates : public Service {
 public:
@@ -29,6 +34,9 @@ public:
     uint32_t GrantClockFreqHz(uint32_t clock, uint32_t freq_hz,
                               uint32_t match);
     uint32_t ReportClockFreqKhz(uint32_t clock);
+    uint32_t GrantedClockHz(uint32_t clock);
+    void     SelectUart1dmClock(uint32_t selection);
+    void     AddUart1dmClockListener(std::function<void()> fn);
 
     void SaveState(StateWriter& w) const;
     void RestoreState(StateReader& r);
@@ -40,6 +48,8 @@ private:
     std::atomic<uint32_t> mdh_granted_khz_[kMsm8255MdhIndexCount] = {};
     std::atomic<uint32_t> rated_hz_[kMsm8255RatedClockCount] = {};
     std::atomic<bool>     rated_granted_[kMsm8255RatedClockCount] = {};
+    std::atomic<uint32_t> uart1dm_hz_{0u};
+    CallbackList<>        uart1dm_listeners_;
 };
 
 }

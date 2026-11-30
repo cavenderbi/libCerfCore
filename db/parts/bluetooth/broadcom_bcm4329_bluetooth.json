@@ -1,0 +1,5 @@
+{
+  "name": "Broadcom BCM4329",
+  "supported": false,
+  "connections": [{ "board_family_ids": ["nokia_sea_ray"] }]
+}

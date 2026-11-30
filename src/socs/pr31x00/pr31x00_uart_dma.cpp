@@ -233,9 +233,7 @@ void Pr31x00UartDma::ArmLocked(Channel& c, uint64_t now) { c.rx.Arm(now, ArmWant
 /* TMPR3911 §16.4 (page 16-9): "As the stop bit is clocked in and checked, the assembled character
    is transferred from the Receive Shift Register to the PRXHOLD Register". */
 bool Pr31x00UartDma::SettleLocked(Channel& c, uint64_t now, RxInts& ints) {
-    const bool landed =
-        c.rx.Line().LandDue(now, [&](uint16_t entry) { ReceiveByteLocked(c, static_cast<uint8_t>(entry), ints); });
-    return landed && IdleLocked(c);
+    return c.rx.LandDrained(now, [&](uint16_t entry) { ReceiveByteLocked(c, static_cast<uint8_t>(entry), ints); });
 }
 
 void Pr31x00UartDma::OnCharEvent(Channel& c) {

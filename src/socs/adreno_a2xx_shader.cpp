@@ -260,24 +260,41 @@ void AdrenoA2xxShader::Alu(const AdrenoA2xxAluInstruction& instruction, bool pix
         }
         previous = scalar;
     }
-    auto write = [&](uint32_t index, uint32_t mask, const AdrenoA2xxVec4& values, bool clamp, bool relative) {
-        if (!mask) return;
-        const bool output = (w[0] & 0x8000u) != 0;
-        if (output && state.killed) return;
-        if (output && relative) Reject("relative ALU export", index);
-        if (!output) index = temporary_index(index, relative);
-        if (output && index >= 34u && index < 62u) Reject("memory export register", index);
-        if (!output) state.gradient_mask &= ~(uint64_t{1} << index);
-        auto& target = output ? state.exports[index] : state.registers[index];
-        for (uint32_t i = 0; i < 4u; ++i) if ((mask >> i) & 1u) target[i] = clamp ? std::clamp(values[i], 0.0f, 1.0f) : values[i];
-        if (output) state.export_mask |= uint64_t(1) << index;
-        if (output && index == 33u) {
-            if (!(state.export_mask & (uint64_t(1) << 32)) || mask != 15u) Reject("incomplete memory export", mask);
-            state.memory_exports.push_back({state.exports[32], state.exports[33]});
-        }
-    };
-    write(w[0] & 63u, vm, vector, ((w[0] >> 24) & 1u) != 0, (w[0] & 64u) != 0);
-    write((w[0] >> 8) & 63u, sm, {scalar, scalar, scalar, scalar}, ((w[0] >> 25) & 1u) != 0, (w[0] & 0x4000u) != 0);
+    const bool vector_clamp = ((w[0] >> 24) & 1u) != 0, scalar_clamp = ((w[0] >> 25) & 1u) != 0;
+    auto clamped = [](float value, bool clamp) { return clamp ? std::clamp(value, 0.0f, 1.0f) : value; };
+    if ((w[0] & 0x8000u) == 0u) {
+        auto write = [&](uint32_t index, uint32_t mask, const AdrenoA2xxVec4& values, bool clamp, bool relative) {
+            if (!mask) return;
+            index = temporary_index(index, relative);
+            state.gradient_mask &= ~(uint64_t{1} << index);
+            for (uint32_t i = 0; i < 4u; ++i) if ((mask >> i) & 1u) state.registers[index][i] = clamped(values[i], clamp);
+        };
+        write(w[0] & 63u, vm, vector, vector_clamp, (w[0] & 64u) != 0);
+        write((w[0] >> 8) & 63u, sm, {scalar, scalar, scalar, scalar}, scalar_clamp, (w[0] & 0x4000u) != 0);
+        return;
+    }
+    if (state.killed) return;
+    const uint32_t index = w[0] & 63u;
+    if ((w[0] & 64u) != 0u) Reject("relative ALU export", index);
+    const bool zero_unwritten = (w[0] & 0x4000u) != 0;
+    AdrenoA2xxVec4 values{};
+    uint32_t mask = 0;
+    for (uint32_t i = 0; i < 4u; ++i) {
+        const bool from_vector = ((vm >> i) & 1u) != 0, from_scalar = ((sm >> i) & 1u) != 0;
+        if (from_vector && from_scalar) values[i] = 1.0f;
+        else if (from_vector) values[i] = clamped(vector[i], vector_clamp);
+        else if (from_scalar) values[i] = clamped(scalar, scalar_clamp);
+        else if (!zero_unwritten) continue;
+        mask |= 1u << i;
+    }
+    if (!mask) return;
+    if (index >= 34u && index < 62u) Reject("memory export register", index);
+    for (uint32_t i = 0; i < 4u; ++i) if ((mask >> i) & 1u) state.exports[index][i] = values[i];
+    state.export_mask |= uint64_t(1) << index;
+    if (index == 33u) {
+        if (!(state.export_mask & (uint64_t(1) << 32)) || mask != 15u) Reject("incomplete memory export", mask);
+        state.memory_exports.push_back({state.exports[32], state.exports[33]});
+    }
 }
 
 /* Mesa e97ad748 instr-a2xx.h: instr_fetch_vtx_t, instr_fetch_tex_t;

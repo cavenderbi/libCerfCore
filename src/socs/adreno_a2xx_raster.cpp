@@ -73,16 +73,25 @@ void AdrenoA2xxRaster::Primitive(std::span<const AdrenoA2xxTriangle> triangles,
             const auto& p = vertices[i]->exports[kAdrenoA2xxPositionExport];
             if (!(vertices[i]->export_mask & (uint64_t{1} << kAdrenoA2xxPositionExport))) fail("missing position",i);
             for (float component : p) if (!std::isfinite(component)) fail("homogeneous clipping",i);
-            if (p[3] <= 0.0f) fail("homogeneous clipping",i);
             if (!transform.TakesReciprocalW() && p[3] != 1.0f) fail("premultiplied nonunit W",i);
             outside |= clipper.Outside(p);
         }
         if (!outside) {
+            if (enabled && std::any_of(vertices.begin(), vertices.end(), [](const AdrenoA2xxShaderState* v) {
+                    return v->exports[kAdrenoA2xxPositionExport][3] <= 0.0f;
+                })) {
+                continue;
+            }
             SetupTriangle(vertices,vertices,registers,*job.program,job);
             continue;
         }
         if (raster->second & 0xC000B818u) fail("MSAA/polygon/faceness",raster->second);
         const std::vector<AdrenoA2xxShaderState> polygon = clipper.Clip({*vertices[0],*vertices[1],*vertices[2]});
+        if (std::any_of(polygon.begin(), polygon.end(), [](const AdrenoA2xxShaderState& v) {
+                return v.exports[kAdrenoA2xxPositionExport][3] <= 0.0f;
+            })) {
+            continue;
+        }
         for (size_t i = 1; i+1 < polygon.size(); ++i)
             SetupTriangle({&polygon[0],&polygon[i],&polygon[i+1]},vertices,registers,*job.program,job);
     }
@@ -195,6 +204,7 @@ void AdrenoA2xxRaster::SetupTriangle(const AdrenoA2xxTriangle& vertices, const A
         offset_x = copy.OffsetX();
         offset_y = copy.OffsetY();
     }
+    const bool tiled_target = resolve ? copy.DestTiled() : tiled;
     if ((color_mask & ~15u) != 0) fail("color mask",color_mask);
     const uint32_t vtx = reg(0x2302);
     if (vtx != 5u) fail("pixel center/quantization",vtx);
@@ -271,7 +281,7 @@ void AdrenoA2xxRaster::SetupTriangle(const AdrenoA2xxTriangle& vertices, const A
         AdrenoA2xxGmemLayout::RowsOverlap(base,color_gmem,clear_base,clear_gmem,uint32_t(top),uint32_t(bottom)))
         fail("depth clear overlapping its resolve source",copy.DepthBase());
     AdrenoA2xxTriangleJob& t = job.triangles.emplace_back();
-    if (!tiled && !(gmem && !resolve)) t.target = emu_.Get<AdrenoA2xxMemory>().UntranslatedWrite(target_base,
+    if (!tiled_target && !(gmem && !resolve)) t.target = emu_.Get<AdrenoA2xxMemory>().UntranslatedWrite(target_base,
         (uint64_t(bottom-1+offset_y)*target_pitch+right+offset_x)*bytes,job.mmu);
     const bool needs_weights = !(resolve || depth_only) || !constant_depth;
     for (unsigned i = 0; i < 3u; ++i) t.varyings[i] = Varyings(*vertices[i]);
@@ -315,7 +325,7 @@ void AdrenoA2xxRaster::SetupTriangle(const AdrenoA2xxTriangle& vertices, const A
     t.depth_only = depth_only;
     t.blend = blend;
     t.gmem = gmem;
-    t.tiled = tiled;
+    t.tiled = tiled_target;
     t.depth_enabled = depth_enabled;
     t.constant_depth = constant_depth;
     t.needs_weights = needs_weights;

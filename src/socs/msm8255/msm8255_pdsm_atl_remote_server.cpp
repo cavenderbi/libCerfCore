@@ -18,7 +18,8 @@ namespace cerfcore {
 namespace {
 
 constexpr uint32_t kPdsmAtlProg = 0x3000001Du;
-constexpr uint32_t kPdsmAtlVers = 0x00030001u;
+constexpr uint32_t kPdsmAtlVers       = 0x00030001u;
+constexpr uint32_t kPdsmAtlMajor1Vers = 0x00010001u;
 constexpr uint32_t kPdsmAtlCid  = 13u;
 
 constexpr uint32_t kProcL2ProxyReg   = 3u;
@@ -48,6 +49,10 @@ public:
 
     uint32_t ServerProg() const override { return kPdsmAtlProg; }
     uint32_t ServerVers() const override { return kPdsmAtlVers; }
+    bool     SecondServerVers(uint32_t& vers) const override {
+        vers = kPdsmAtlMajor1Vers;
+        return true;
+    }
     uint32_t ServerCid() const override { return kPdsmAtlCid; }
     void ReleaseClient(const Msm8255RpcEndpoint&) override {}
 

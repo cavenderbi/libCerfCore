@@ -56,8 +56,11 @@ constexpr uint32_t kRstPowerOffBit = 1u << 16;
 constexpr uint32_t kRstHwTimerBit  = 1u << 17;
 
 constexpr uint32_t kHsPwrKey   = 0x6Fu;
+constexpr uint32_t kHsEndKey   = 0x51u;
 constexpr uint32_t kHsRelKey   = 0xFFu;
 constexpr uint32_t kKeyDataVer = 1u;
+
+constexpr int64_t kNsPerMs = 1000000;
 
 }
 
@@ -70,9 +73,15 @@ bool Msm8255HandsetRemoteServer::ShouldRegister() {
 
 void Msm8255HandsetRemoteServer::OnReady() {
     emu_.Get<Msm8255RpcServerRegistry>().Register(this);
+    clock_           = &emu_.Get<GuestCycleClock>();
+    threshold_event_ = clock_->Add([this] { OnKeyThresholdExpired(); });
     emu_.Get<GuestCpuReset>().RegisterResetListener([this](ResetLineKind) {
         subscribers_[kSrvcSendCmd] = Subscriber{};
         subscribers_[kSrvcRcvEvnt] = Subscriber{};
+        clock_->Disarm(threshold_event_);
+        key_threshold_ms_ = 0u;
+        end_key_down_     = false;
+        power_key_down_   = false;
     });
 }
 
@@ -176,10 +185,7 @@ uint32_t Msm8255HandsetRemoteServer::AnswerCommand(uint32_t proc,
     }
     switch (id) {
     case kCmdSetPwrKeyThold:
-        if (input != 0u) {
-            emu_.Get<Fatal>().Die(
-                "msm8255 handset remote server: power key threshold %u is not modeled", input);
-        }
+        key_threshold_ms_ = input;
         break;
     case kCmdSetPwrKeyRstThold:
         ApplyPowerKeyResetThreshold(input);
@@ -206,10 +212,37 @@ void Msm8255HandsetRemoteServer::ApplyPowerKeyResetThreshold(uint32_t value) {
 }
 
 void Msm8255HandsetRemoteServer::ReportPowerKey(bool down) {
+    if (down) {
+        if (key_threshold_ms_ == 0u) {
+            power_key_down_ = true;
+            SendKeyEvent(kHsPwrKey, 0u);
+            return;
+        }
+        end_key_down_ = true;
+        SendKeyEvent(kHsEndKey, 0u);
+        clock_->Arm(threshold_event_,
+                    clock_->CycleAfterNs(static_cast<int64_t>(key_threshold_ms_) * kNsPerMs));
+        return;
+    }
+    clock_->Disarm(threshold_event_);
+    if (power_key_down_) {
+        power_key_down_ = false;
+        SendKeyEvent(kHsRelKey, kHsPwrKey);
+    }
+    if (end_key_down_) {
+        end_key_down_ = false;
+        SendKeyEvent(kHsRelKey, kHsEndKey);
+    }
+}
+
+void Msm8255HandsetRemoteServer::OnKeyThresholdExpired() {
+    power_key_down_ = true;
+    SendKeyEvent(kHsPwrKey, 0u);
+}
+
+void Msm8255HandsetRemoteServer::SendKeyEvent(uint32_t code, uint32_t parm) {
     const Subscriber& s = subscribers_[kSrvcRcvEvnt];
     if (s.in_use == 0u) return;
-    const uint32_t code = down ? kHsPwrKey : kHsRelKey;
-    const uint32_t parm = down ? 0u : kHsPwrKey;
     LOG(SocModem, "msm8255 handset remote server: key event code 0x%02X parm 0x%02X\n", code, parm);
     emu_.Get<Msm8255ModemCallbacks>().Queue(Msm8255ModemCallback{
         kHandsetCbProg, kHandsetCbVers, kHandsetCbClientCid, kHandsetCbProcEvent, s.self_pid,
@@ -228,6 +261,9 @@ void Msm8255HandsetRemoteServer::SaveState(StateWriter& w) {
         w.Write<uint32_t>((p + "peer_pid").c_str(), s.peer_pid);
         w.Write<uint32_t>((p + "peer_cid").c_str(), s.peer_cid);
     }
+    w.Write<uint32_t>("handset_key_threshold_ms", key_threshold_ms_);
+    w.Write<uint8_t>("handset_end_key_down", end_key_down_ ? 1u : 0u);
+    w.Write<uint8_t>("handset_power_key_down", power_key_down_ ? 1u : 0u);
 }
 
 void Msm8255HandsetRemoteServer::RestoreState(StateReader& r) {
@@ -241,6 +277,13 @@ void Msm8255HandsetRemoteServer::RestoreState(StateReader& r) {
         r.Read((p + "peer_pid").c_str(), s.peer_pid);
         r.Read((p + "peer_cid").c_str(), s.peer_cid);
     }
+    uint8_t end_down = 0u, power_down = 0u;
+    r.Read("handset_key_threshold_ms", key_threshold_ms_);
+    r.Read("handset_end_key_down", end_down);
+    r.Read("handset_power_key_down", power_down);
+    end_key_down_   = end_down != 0u;
+    power_key_down_ = power_down != 0u;
+    clock_->Disarm(threshold_event_);
 }
 
 }

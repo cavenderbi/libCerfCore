@@ -69,10 +69,11 @@ public:
 private:
     uint32_t AnswerClientInit(const Msm8255OncrpcCall& call, const std::vector<uint32_t>& w,
                               const Msm8255OncrpcRoute& reply);
-    void CheckToolkitCommandReg(const Msm8255OncrpcCall& call, const std::vector<uint32_t>& w);
-    void CheckEventDeregistration(const Msm8255OncrpcCall& call, const std::vector<uint32_t>& w);
-    void StoreProfileDownload(const Msm8255OncrpcCall& call, const std::vector<uint32_t>& w);
-    void RequireIssuedClient(const char* request, uint32_t client);
+    uint32_t CheckToolkitCommandReg(const Msm8255OncrpcCall& call,
+                                    const std::vector<uint32_t>& w);
+    uint32_t CheckEventDeregistration(const Msm8255OncrpcCall& call,
+                                      const std::vector<uint32_t>& w);
+    uint32_t StoreProfileDownload(const Msm8255OncrpcCall& call, const std::vector<uint32_t>& w);
 
     Msm8255RpcClientTable<Msm8255RpcClientId> clients_{UINT32_MAX};
     std::vector<uint32_t> profile_;
@@ -86,23 +87,24 @@ uint32_t Msm8255GstkRemoteServer::AnswerCall(const uint8_t* payload, uint32_t si
     const std::vector<uint32_t> w = codec.CallArgs(*this, call, size);
     const Msm8255OncrpcRoute reply{out_pa, out_cap, self_pid, kGstkCid, peer_pid, peer_cid,
                                    call.xid};
+    uint32_t status = kStatusOk;
     switch (call.proc) {
     case kProcClientInit:
         return AnswerClientInit(call, w, reply);
     case kProcClientEventReg:
-        CheckEventDeregistration(call, w);
+        status = CheckEventDeregistration(call, w);
         break;
     case kProcToolkitCommandReg:
-        CheckToolkitCommandReg(call, w);
+        status = CheckToolkitCommandReg(call, w);
         break;
     case kProcUpdateProfileDownload:
-        StoreProfileDownload(call, w);
+        status = StoreProfileDownload(call, w);
         break;
     default:
         emu_.Get<Fatal>().Die("msm8255 gstk remote server: procedure %u is not modeled",
                               call.proc);
     }
-    const uint32_t results[1] = {kStatusOk};
+    const uint32_t results[1] = {status};
     return codec.WriteAcceptedReply(reply, results, 1u);
 }
 
@@ -122,11 +124,10 @@ uint32_t Msm8255GstkRemoteServer::AnswerClientInit(const Msm8255OncrpcCall& call
     return codec.WriteOptionalReply(reply, kStatusOk, w[0], client->id);
 }
 
-void Msm8255GstkRemoteServer::CheckToolkitCommandReg(const Msm8255OncrpcCall& call,
-                                                     const std::vector<uint32_t>& w) {
+uint32_t Msm8255GstkRemoteServer::CheckToolkitCommandReg(const Msm8255OncrpcCall& call,
+                                                         const std::vector<uint32_t>& w) {
     auto& codec = emu_.Get<Msm8255OncrpcCodec>();
     codec.RequireArgWordsAtLeast(*this, call.proc, w, kRegHeaderWords + 1u + kRegCallbackWords);
-    RequireIssuedClient("toolkit command registration", w[0]);
     const uint32_t entries = w[kRegHeaderWords];
     const uint64_t want = static_cast<uint64_t>(kRegHeaderWords) + 1u +
                           static_cast<uint64_t>(entries) * kRegEntryWords + kRegCallbackWords;
@@ -135,29 +136,31 @@ void Msm8255GstkRemoteServer::CheckToolkitCommandReg(const Msm8255OncrpcCall& ca
             "msm8255 gstk remote server: toolkit command registration with %u entries in %u "
             "argument words", entries, static_cast<uint32_t>(w.size()));
     }
+    if (!clients_.Find(w[0])) return UnissuedClient(call.proc, w[0]);
     LOG(SocModem, "msm8255 gstk remote server: client %u toolkit command registration, %u "
         "entries\n", w[0], entries);
+    return kStatusOk;
 }
 
-void Msm8255GstkRemoteServer::CheckEventDeregistration(const Msm8255OncrpcCall& call,
-                                                       const std::vector<uint32_t>& w) {
+uint32_t Msm8255GstkRemoteServer::CheckEventDeregistration(const Msm8255OncrpcCall& call,
+                                                           const std::vector<uint32_t>& w) {
     auto& codec = emu_.Get<Msm8255OncrpcCodec>();
     codec.RequireArgWords(*this, call.proc, w, kEventRegWords);
-    RequireIssuedClient("event registration", w[0]);
     codec.RequireNoCallback(*this, call.proc, w[2]);
     if (w[3] != 0u || w[4] != 0u) {
         emu_.Get<Fatal>().Die(
             "msm8255 gstk remote server: client %u event registration with class mask 0x%08X%08X",
             w[0], w[3], w[4]);
     }
+    if (!clients_.Find(w[0])) return UnissuedClient(call.proc, w[0]);
     LOG(SocModem, "msm8255 gstk remote server: client %u event deregistration\n", w[0]);
+    return kStatusOk;
 }
 
-void Msm8255GstkRemoteServer::StoreProfileDownload(const Msm8255OncrpcCall& call,
-                                                   const std::vector<uint32_t>& w) {
+uint32_t Msm8255GstkRemoteServer::StoreProfileDownload(const Msm8255OncrpcCall& call,
+                                                       const std::vector<uint32_t>& w) {
     auto& codec = emu_.Get<Msm8255OncrpcCodec>();
     codec.RequireArgWordsAtLeast(*this, call.proc, w, kProfileHeaderWords);
-    RequireIssuedClient("profile download update", w[0]);
     const uint32_t entries = w[kProfileCountWord];
     const uint64_t want = kProfileHeaderWords +
                           static_cast<uint64_t>(entries) * kProfileEntryWords;
@@ -166,16 +169,11 @@ void Msm8255GstkRemoteServer::StoreProfileDownload(const Msm8255OncrpcCall& call
             "msm8255 gstk remote server: profile download update with %u entries in %u "
             "argument words", entries, static_cast<uint32_t>(w.size()));
     }
+    if (!clients_.Find(w[0])) return UnissuedClient(call.proc, w[0]);
     profile_.assign(w.begin() + kProfileHeaderWords, w.end());
     LOG(SocModem, "msm8255 gstk remote server: client %u profile download update, %u entries\n",
         w[0], entries);
-}
-
-void Msm8255GstkRemoteServer::RequireIssuedClient(const char* request, uint32_t client) {
-    if (clients_.Find(client)) return;
-    emu_.Get<Fatal>().Die(
-        "msm8255 gstk remote server: %s names client %u, which this server never issued",
-        request, client);
+    return kStatusOk;
 }
 
 void Msm8255GstkRemoteServer::SaveState(StateWriter& w) {

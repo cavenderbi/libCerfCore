@@ -7,8 +7,11 @@
 #include <cerfcore/state/state_stream.h>
 #include "../../peripherals/peripheral_dispatcher.h"
 #include "../irq_controller.h"
+#include "msm8255_clock_enables.h"
 #include "msm8255_id.h"
 #include "msm8255_qup_i2c_master.h"
+#include "msm8255_qup_regs.h"
+#include <cerfcore/core/log.h>
 
 #include <array>
 #include <cstdint>
@@ -18,100 +21,7 @@ namespace cerfcore {
 
 namespace {
 
-constexpr uint32_t kGsbiBase   = 0xA8300000u;
-constexpr uint32_t kWindowSize = 0x1800u;
-constexpr uint32_t kQupOffset  = 0x1000u;
-
-constexpr uint32_t kRegGsbiCtrl     = 0x000u;
-constexpr uint32_t kRegConfig       = kQupOffset + 0x000u;
-constexpr uint32_t kRegState        = kQupOffset + 0x004u;
-constexpr uint32_t kRegIoMode       = kQupOffset + 0x008u;
-constexpr uint32_t kRegSwReset      = kQupOffset + 0x00Cu;
-constexpr uint32_t kRegOperational  = kQupOffset + 0x018u;
-constexpr uint32_t kRegErrorFlags   = kQupOffset + 0x01Cu;
-constexpr uint32_t kRegErrorFlagsEn = kQupOffset + 0x020u;
-constexpr uint32_t kRegMxOutputCnt  = kQupOffset + 0x100u;
-constexpr uint32_t kRegOutFifoCnt   = kQupOffset + 0x10Cu;
-constexpr uint32_t kRegOutFifo      = kQupOffset + 0x110u;
-constexpr uint32_t kRegMxWriteCnt   = kQupOffset + 0x150u;
-constexpr uint32_t kRegMxInputCnt   = kQupOffset + 0x200u;
-constexpr uint32_t kRegMxReadCnt    = kQupOffset + 0x208u;
-constexpr uint32_t kRegInFifoCnt    = kQupOffset + 0x214u;
-constexpr uint32_t kRegInFifo       = kQupOffset + 0x218u;
-constexpr uint32_t kRegI2cClkCtl    = kQupOffset + 0x400u;
-constexpr uint32_t kRegI2cStatus    = kQupOffset + 0x404u;
-
-constexpr uint32_t kGsbiProtocolShift = 4u;
-constexpr uint32_t kGsbiProtocolField = 7u << kGsbiProtocolShift;
-constexpr uint32_t kGsbiProtocolNone  = 0u;
-constexpr uint32_t kGsbiProtocolI2c   = 2u;
-
-constexpr uint32_t kConfigN             = 0x1Fu;
-constexpr uint32_t kConfigN16BitItems   = 15u;
-constexpr uint32_t kConfigNoOutput      = 1u << 6;
-constexpr uint32_t kConfigNoInput       = 1u << 7;
-constexpr uint32_t kConfigMiniCoreShift = 8u;
-constexpr uint32_t kConfigMiniCoreField = 0xFu << kConfigMiniCoreShift;
-constexpr uint32_t kMiniCoreI2cMaster   = 2u;
-constexpr uint32_t kConfigClockAutoGate = 1u << 13;
-constexpr uint32_t kConfigWritable      = kConfigN | kConfigNoOutput | kConfigNoInput |
-                                          kConfigMiniCoreField | kConfigClockAutoGate;
-
-constexpr uint32_t kStateField    = 3u;
-constexpr uint32_t kStateReset    = 0u;
-constexpr uint32_t kStateRun      = 1u;
-constexpr uint32_t kStatePause    = 3u;
-constexpr uint32_t kStateValid    = 1u << 2;
-constexpr uint32_t kStateMastGen  = 1u << 4;
-constexpr uint32_t kStateWritable = kStateField | kStateValid | kStateMastGen;
-
-constexpr uint32_t kBlockSizeField      = 2u;
-constexpr uint32_t kFifoSizeField       = 3u;
-constexpr uint32_t kIoModeGeometry      = kBlockSizeField | (kFifoSizeField << 2) |
-                                          (kBlockSizeField << 5) | (kFifoSizeField << 7);
-constexpr uint32_t kIoModeGeometryField = 0x3FFu;
-constexpr uint32_t kOutputModeShift     = 10u;
-constexpr uint32_t kInputModeShift      = 12u;
-constexpr uint32_t kModeField           = 3u;
-constexpr uint32_t kModeFifo            = 0u;
-constexpr uint32_t kModeBlock           = 1u;
-constexpr uint32_t kUnpackEn            = 1u << 14;
-constexpr uint32_t kPackEn              = 1u << 15;
-constexpr uint32_t kOutputBitShiftEn    = 1u << 16;
-constexpr uint32_t kIoModeWritable      = 0x1FC00u;
-
-constexpr uint32_t kBlockBytes = kBlockSizeField * 16u;
-constexpr uint32_t kFifoBytes  = kBlockBytes * (2u << kFifoSizeField);
-constexpr uint32_t kItemBytes  = 2u;
-constexpr uint32_t kFifoItems  = kFifoBytes / kItemBytes;
-constexpr uint32_t kBlockItems = kBlockBytes / kItemBytes;
-
-constexpr uint32_t kOutNotEmpty      = 1u << 4;
-constexpr uint32_t kInNotEmpty       = 1u << 5;
-constexpr uint32_t kOutFull          = 1u << 6;
-constexpr uint32_t kInFull           = 1u << 7;
-constexpr uint32_t kOutSvc           = 1u << 8;
-constexpr uint32_t kInSvc            = 1u << 9;
-constexpr uint32_t kMxOutputDone     = 1u << 10;
-constexpr uint32_t kMxInputDone      = 1u << 11;
-constexpr uint32_t kOutBlockWriteReq = 1u << 12;
-constexpr uint32_t kInBlockReadReq   = 1u << 13;
-constexpr uint32_t kOperationalLevel = kOutNotEmpty | kInNotEmpty | kOutFull | kInFull;
-constexpr uint32_t kOperationalLatch = 0x3F00u;
-constexpr uint32_t kOutputEvents     = kOutSvc | kMxOutputDone | kOutBlockWriteReq;
-constexpr uint32_t kInputEvents      = kInSvc | kMxInputDone | kInBlockReadReq;
-
-constexpr uint32_t kErrorFlagsField = 0x7Cu;
-
-constexpr uint32_t kItemBits    = 16u;
-constexpr uint32_t kItemMask    = 0xFFFFu;
-constexpr uint16_t kInDataTag   = 5u << 8;
-constexpr uint32_t kClkCtlWritable  = 0x7FFu;
-constexpr uint32_t kSwResetCommand  = 1u;
-constexpr uint32_t kStatusNack      = 1u << 3;
-constexpr uint32_t kStatusBusActive = 1u << 8;
-constexpr uint32_t kStatusBusMaster = 1u << 9;
-constexpr uint32_t kStatusWritable  = 0xFFFFFCu;
+using namespace msm8255_qup;
 
 constexpr int kQupInLine  = 102;
 constexpr int kQupOutLine = 103;
@@ -130,6 +40,9 @@ public:
         emu_.Get<GuestCpuReset>().RegisterResetListener([this](ResetLineKind) {
             gsbi_ctrl_ = 0u;
             ResetQup();
+        });
+        emu_.Get<Msm8255ClockEnables>().AddListener(kQupCoreClock, [this](bool on) {
+            if (on && state_pending_) ApplyState(pending_state_);
         });
         emu_.Get<PeripheralDispatcher>().Register(this);
     }
@@ -204,6 +117,8 @@ public:
         w.Write<uint32_t>("qup_gsbi_ctrl", gsbi_ctrl_);
         w.Write<uint32_t>("qup_config", config_);
         w.Write<uint32_t>("qup_state", state_);
+        w.Write<uint8_t>("qup_state_pending", state_pending_ ? 1u : 0u);
+        w.Write<uint32_t>("qup_pending_state", pending_state_);
         w.Write<uint32_t>("qup_io_mode", io_mode_);
         w.Write<uint32_t>("qup_clk_ctl", clk_ctl_);
         w.Write<uint32_t>("qup_error_flags_en", error_flags_en_);
@@ -224,10 +139,13 @@ public:
     }
 
     void RestoreState(StateReader& r) override {
-        uint8_t nack = 0u;
+        uint8_t nack = 0u, pending = 0u;
         r.Read("qup_gsbi_ctrl", gsbi_ctrl_);
         r.Read("qup_config", config_);
         r.Read("qup_state", state_);
+        r.Read("qup_state_pending", pending);
+        r.Read("qup_pending_state", pending_state_);
+        state_pending_ = pending != 0u;
         r.Read("qup_io_mode", io_mode_);
         r.Read("qup_clk_ctl", clk_ctl_);
         r.Read("qup_error_flags_en", error_flags_en_);
@@ -259,7 +177,8 @@ private:
 
     uint32_t State() const {
         const uint32_t mini_core = (config_ & kConfigMiniCoreField) >> kConfigMiniCoreShift;
-        return state_ | kStateValid | (mini_core == kMiniCoreI2cMaster ? kStateMastGen : 0u);
+        return state_ | (state_pending_ ? 0u : kStateValid) |
+               (mini_core == kMiniCoreI2cMaster ? kStateMastGen : 0u);
     }
 
     uint32_t InputWords() const {
@@ -300,12 +219,28 @@ private:
         if ((value & ~kStateWritable) != 0u) {
             HaltUnsupportedAccess("WriteWord", kGsbiBase + kRegState, value);
         }
+        if (state_pending_) {
+            emu_.Get<Fatal>().Die("Msm8255Qup: state write %08X while the change to %u waits for clock %u",
+                                  value, pending_state_, kQupCoreClock);
+        }
         const uint32_t next = value & kStateField;
+        if (!emu_.Get<Msm8255ClockEnables>().Enabled(kQupCoreClock)) {
+            LOG(Periph, "[QUP] state change %u -> %u waits for clock %u\n", state_, next, kQupCoreClock);
+            state_pending_ = true;
+            pending_state_ = next;
+            return;
+        }
+        ApplyState(next);
+    }
+
+    void ApplyState(uint32_t next) {
+        state_pending_ = false;
         if (next == kStateReset) {
             ClearTransfer();
             state_ = kStateReset;
             return;
         }
+        if (next == kStatePause && state_ == kStateReset) return;
         const bool run   = next == kStateRun && (state_ == kStateReset || state_ == kStatePause);
         const bool pause = next == kStatePause && state_ == kStateRun;
         if (!run && !pause) {
@@ -430,6 +365,8 @@ private:
         master_->Reset();
         config_         = 0u;
         state_          = kStateReset;
+        state_pending_  = false;
+        pending_state_  = kStateReset;
         io_mode_        = 0u;
         clk_ctl_        = 0u;
         error_flags_en_ = 0u;
@@ -444,6 +381,8 @@ private:
     uint32_t gsbi_ctrl_      = 0u;
     uint32_t config_         = 0u;
     uint32_t state_          = kStateReset;
+    bool     state_pending_  = false;
+    uint32_t pending_state_  = kStateReset;
     uint32_t io_mode_        = 0u;
     uint32_t clk_ctl_        = 0u;
     uint32_t error_flags_en_ = 0u;

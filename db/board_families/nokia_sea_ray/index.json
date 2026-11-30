@@ -1,0 +1,41 @@
+{
+  "name": "Nokia Sea Ray",
+  "soc_id": "msm8255",
+  "device_year": 2011,
+  "notes": [
+    "NOT SUPPORTED! Lumia 800 only boots to its shell - every other feature crashes the emulator. Don't write bug reports please."
+  ],
+  "ga_color_depth": 24,
+  "rom_placing_mode": "lumia800_emmc",
+  "board_config": {
+    "emmc": {
+      "default": "sk_hynix_h26m52002ckr",
+      "values": [
+        "sk_hynix_h26m52002ckr",
+        "toshiba_thgbm4g7d2hbain"
+      ]
+    },
+    "camera_sensor": {
+      "default": "toshiba_jt8ew9",
+      "values": [
+        "toshiba_jt8ew9",
+        "sony_imx125"
+      ]
+    },
+    "touch_controller": {
+      "default": "atmel_mxt224e",
+      "values": [
+        "atmel_mxt224e",
+        "atmel_mxt224"
+      ]
+    },
+    "hw_revision": {
+      "default": "4",
+      "values": [
+        "2",
+        "3",
+        "4"
+      ]
+    }
+  }
+}

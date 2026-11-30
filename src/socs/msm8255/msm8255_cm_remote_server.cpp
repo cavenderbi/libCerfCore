@@ -55,6 +55,7 @@ constexpr uint32_t kCbProcPhEvent = 17u;
 constexpr uint32_t kCbProcSsEvent = 20u;
 
 constexpr uint32_t kClientOk        = 0u;
+constexpr uint32_t kResidentClient  = 0u;
 constexpr uint32_t kRegTypeReg      = 0u;
 constexpr uint32_t kRegTypeDereg    = 1u;
 constexpr uint32_t kPhEventInfo     = 12u;
@@ -129,8 +130,8 @@ public:
 
     void OnReady() override {
         emu_.Get<Msm8255RpcServerRegistry>().Register(this);
-        emu_.Get<GuestCpuReset>().RegisterResetListener(
-            [this](ResetLineKind) { clients_.Clear(); });
+        ResetClients();
+        emu_.Get<GuestCpuReset>().RegisterResetListener([this](ResetLineKind) { ResetClients(); });
     }
 
     uint32_t ServerProg() const override { return kCmProg; }
@@ -165,14 +166,19 @@ private:
             "issued", proc, id);
     }
 
-    void Register(CmEventClass cls, uint32_t proc, const std::vector<uint32_t>& w,
-                  uint32_t self_pid, const Msm8255RpcEndpoint& source);
+    uint32_t Register(CmEventClass cls, uint32_t proc, const std::vector<uint32_t>& w,
+                      uint32_t self_pid, const Msm8255RpcEndpoint& source);
     void QueueCommandCallback(uint32_t cmd_cb, uint32_t data, uint32_t cmd, uint32_t self_pid,
                               const Msm8255RpcEndpoint& source);
     void QueuePhInfo(const CmClient& c, uint32_t cmd_cb, uint32_t data, uint32_t self_pid,
                      const Msm8255RpcEndpoint& source);
     void QueueInfoEvent(const CmClient& c, CmEventClass cls, uint32_t cb_proc, uint32_t event,
                         const std::vector<uint32_t>& info);
+
+    void ResetClients() {
+        clients_.Clear();
+        clients_.AddResident(kResidentClient);
+    }
 
     Msm8255RpcClientTable<CmClient> clients_{UINT32_MAX};
 };
@@ -186,6 +192,7 @@ uint32_t Msm8255CmRemoteServer::AnswerCall(const uint8_t* payload, uint32_t size
     const Msm8255OncrpcRoute reply{out_pa, out_cap, self_pid, kCmCid, peer_pid, peer_cid, call.xid};
     const Msm8255RpcEndpoint source{peer_pid, peer_cid};
 
+    uint32_t status = kClientOk;
     switch (call.proc) {
     case kProcClientInit: {
         codec.RequireArgWords(*this, call.proc, w, 2u);
@@ -203,16 +210,15 @@ uint32_t Msm8255CmRemoteServer::AnswerCall(const uint8_t* payload, uint32_t size
     }
     case kProcClientRelease: {
         codec.RequireArgWords(*this, call.proc, w, 1u);
-        RequireClient(call.proc, w[0]);
-        clients_.Remove(w[0]);
+        if (!clients_.Remove(w[0])) status = UnissuedClient(call.proc, w[0]);
         break;
     }
-    case kProcPhReg:     Register(kEventsPh, call.proc, w, self_pid, source); break;
-    case kProcCallReg:   Register(kEventsCall, call.proc, w, self_pid, source); break;
-    case kProcSsReg:     Register(kEventsSs, call.proc, w, self_pid, source); break;
-    case kProcInbandReg: Register(kEventsInband, call.proc, w, self_pid, source); break;
-    case kProcSupsReg:   Register(kEventsSups, call.proc, w, self_pid, source); break;
-    case kProcStatsReg:  Register(kEventsStats, call.proc, w, self_pid, source); break;
+    case kProcPhReg:     status = Register(kEventsPh, call.proc, w, self_pid, source); break;
+    case kProcCallReg:   status = Register(kEventsCall, call.proc, w, self_pid, source); break;
+    case kProcSsReg:     status = Register(kEventsSs, call.proc, w, self_pid, source); break;
+    case kProcInbandReg: status = Register(kEventsInband, call.proc, w, self_pid, source); break;
+    case kProcSupsReg:   status = Register(kEventsSups, call.proc, w, self_pid, source); break;
+    case kProcStatsReg:  status = Register(kEventsStats, call.proc, w, self_pid, source); break;
     case kProcStatsSetMask: {
         codec.RequireArgWords(*this, call.proc, w, 6u);
         CmClient& c = RequireClient(call.proc, w[2]);
@@ -237,7 +243,11 @@ uint32_t Msm8255CmRemoteServer::AnswerCall(const uint8_t* payload, uint32_t size
     case kProcClientAct:
     case kProcClientDeact: {
         codec.RequireArgWords(*this, call.proc, w, 1u);
-        RequireClient(call.proc, w[0]).active = call.proc == kProcClientAct ? 1u : 0u;
+        if (CmClient* c = clients_.Find(w[0])) {
+            c->active = call.proc == kProcClientAct ? 1u : 0u;
+        } else {
+            status = UnissuedClient(call.proc, w[0]);
+        }
         break;
     }
     case kProcPhInfoGet: {
@@ -260,31 +270,33 @@ uint32_t Msm8255CmRemoteServer::AnswerCall(const uint8_t* payload, uint32_t size
     default:
         emu_.Get<Fatal>().Die("msm8255 cm remote server: procedure %u is not modeled", call.proc);
     }
-    const uint32_t results[1] = {kClientOk};
+    const uint32_t results[1] = {status};
     return codec.WriteAcceptedReply(reply, results, 1u);
 }
 
-void Msm8255CmRemoteServer::Register(CmEventClass cls, uint32_t proc,
-                                     const std::vector<uint32_t>& w, uint32_t self_pid,
-                                     const Msm8255RpcEndpoint& source) {
+uint32_t Msm8255CmRemoteServer::Register(CmEventClass cls, uint32_t proc,
+                                         const std::vector<uint32_t>& w, uint32_t self_pid,
+                                         const Msm8255RpcEndpoint& source) {
     emu_.Get<Msm8255OncrpcCodec>().RequireArgWords(*this, proc, w, 6u);
-    CmClient& c = RequireClient(proc, w[0]);
     if ((w[2] != kRegTypeReg && w[2] != kRegTypeDereg) || w[3] > w[4] || w[4] >= kEventsStored) {
         emu_.Get<Fatal>().Die(
             "msm8255 cm remote server: procedure %u registration type %u for events %u..%u "
             "is not modeled", proc, w[2], w[3], w[4]);
     }
+    CmClient* c = clients_.Find(w[0]);
+    if (!c) return UnissuedClient(proc, w[0]);
     const bool reg = w[2] == kRegTypeReg;
     for (uint32_t e = w[3]; e <= w[4]; ++e) {
-        uint64_t&      word = c.events[cls * kEventWords + e / 64u];
+        uint64_t&      word = c->events[cls * kEventWords + e / 64u];
         const uint64_t bit  = 1ull << (e % 64u);
         word = reg ? (word | bit) : (word & ~bit);
     }
-    if (!reg) return;
-    c.event_cb[cls] = w[1];
-    c.error_cb[cls] = w[5];
-    c.self_pid      = self_pid;
-    c.dest          = source;
+    if (!reg) return kClientOk;
+    c->event_cb[cls] = w[1];
+    c->error_cb[cls] = w[5];
+    c->self_pid      = self_pid;
+    c->dest          = source;
+    return kClientOk;
 }
 
 void Msm8255CmRemoteServer::QueueCommandCallback(uint32_t cmd_cb, uint32_t data, uint32_t cmd,

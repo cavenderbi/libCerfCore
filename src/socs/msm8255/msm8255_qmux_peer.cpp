@@ -363,4 +363,9 @@ void Msm8255QmuxPeer::RestoreState(StateReader& r) {
     for (Msm8255QmiService* s : services_) s->RestoreState(r);
 }
 
+uint32_t Msm8255QmuxPortPackets::AnswerPacket(uint32_t in_pa, uint32_t len, uint32_t out_pa,
+                                              uint32_t out_cap) {
+    return qmux_.Answer(port_, in_pa, len, out_pa, out_cap);
+}
+
 }

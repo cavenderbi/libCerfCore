@@ -1,0 +1,1 @@
+{ "name": "TI DRV8601", "supported": true, "connections": [{ "board_family_ids": ["nokia_sea_ray"] }] }

@@ -32,7 +32,9 @@ bool NokiaSeaRayWmstore::ShouldRegister() {
 }
 
 EmmcCardBase& NokiaSeaRayWmstore::Card() {
-    return static_cast<EmmcCardBase&>(emu_.Get<MmcCard>());
+    auto* card = emu_.TryGet<MmcCard>();
+    if (!card) emu_.Get<Fatal>().UserError("the board configuration picks an eMMC part that CERF does not model");
+    return static_cast<EmmcCardBase&>(*card);
 }
 
 std::vector<uint8_t> NokiaSeaRayWmstore::ReadSectors(uint64_t first, uint64_t count) {
