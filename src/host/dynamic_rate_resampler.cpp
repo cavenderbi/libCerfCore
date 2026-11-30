@@ -17,11 +17,15 @@ constexpr uint32_t kEstimateBlocks = 64;
 }
 
 void DynamicRateResampler::Restart() {
-    pos_     = -1.0;
-    std::memset(hist_, 0, sizeof(hist_));
+    ResetHistory();
     blocks_  = 0;
     started_ = false;
     ForgetLastSample();
+}
+
+void DynamicRateResampler::ResetHistory() {
+    pos_ = -1.0;
+    std::memset(hist_, 0, sizeof(hist_));
 }
 
 void DynamicRateResampler::ForgetLastSample() {
@@ -71,7 +75,7 @@ double DynamicRateResampler::Tap(double x) {
 }
 
 uint32_t DynamicRateResampler::Process(const int16_t* in, uint32_t in_frames,
-                                       uint32_t channels, double fill_frames,
+                                       uint32_t channels, double nominal_ratio, double fill_frames,
                                        double capacity_frames,
                                        int16_t* out, uint32_t out_cap_frames) {
     auto sample = [&](int64_t i, uint32_t c) -> double {
@@ -80,8 +84,8 @@ uint32_t DynamicRateResampler::Process(const int16_t* in, uint32_t in_frames,
     };
 
     /* Arntzen, "Dynamic Rate Control for Retro Game Emulators", §2.3 eq. (2). */
-    const double ratio = base_ * (1.0 + kMaxDeviation *
-                                  (capacity_frames - 2.0 * fill_frames) / capacity_frames);
+    const double ratio = nominal_ratio * base_ *
+                         (1.0 + kMaxDeviation * (capacity_frames - 2.0 * fill_frames) / capacity_frames);
     const double step  = 1.0 / ratio;
 
     uint32_t produced = 0;

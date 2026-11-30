@@ -1,7 +1,8 @@
 #pragma once
 
+#include "casio_jx670_block_timeline.h"
+
 #include "../../execution/guest_cycle_clock.h"
-#include "../../socs/rated_tick_count.h"
 
 #include <atomic>
 #include <cstdint>
@@ -22,7 +23,7 @@ class StateReader;
    0x0A000000). */
 class CasioJx670Audio {
 public:
-    explicit CasioJx670Audio(CerfEmulator& emu) : frames_(emu) {}
+    explicit CasioJx670Audio(CerfEmulator& emu) : timeline_(emu) {}
 
     void Init(CerfEmulator& emu, std::function<void()> on_irq_change);
 
@@ -44,10 +45,8 @@ public:
     void PostRestore();
 
 private:
-    /* dword_F622D4 @0xF622E4 lhu 0x8A8, the only instruction accessing 0x8A8 in
-       wavedev.dll and nk_main_kernel.exe; bit0 selects the per-block class-0x10
-       branch, bit1 the class-0x20 branch. */
     static constexpr uint16_t kStatusBlockDone = 0x1u;
+    static constexpr uint16_t kStatusStopped   = 0x2u;
 
     /* casio_cassiopeia_em500_ppc2000 wavedev.dll rate select bits[6:4]: loc_F62984 @0xF629CC lhu /
        @0xF629CE li 0x71 / @0xF629D0 neg / @0xF629D6 sw. Word RMW @0xF617DE lw / @0xF617E2 or 4 /
@@ -69,27 +68,18 @@ private:
     static constexpr uint32_t kOffChan890 = 0x0890u;
     static constexpr uint32_t kChanPlay    = 0x2u;
     static constexpr uint32_t kChanCapture = 0x1u;
-    /* casio_cassiopeia_em500_ppc2000 wavedev.dll bit0 transfer strobe: loc_F618CC @0xF6196E sw 1;
-       cleared loc_F61EAC @0xF61EF8 lw / @0xF61EFA li 2 / @0xF61EFC neg / @0xF61F00 sw; re-strobed
-       by the IST decode dword_F622D4 @0xF6238E. */
     static constexpr uint32_t kOffStrobe898 = 0x0898u;
     /* casio_cassiopeia_em500_ppc2000 wavedev.dll bit0 set loc_F62984 @0xF62A94 li 1 / @0xF62A98 sw,
        cleared sub_F614E4 @0xF614F8, loc_F61EAC @0xF61EBC, sub_F62520 @0xF6252E; read by
        nk_main_kernel.exe @0x9F0388CC lw / @0x9F0388D0 andi 1. */
     static constexpr uint32_t kOffLatch8A0 = 0x08A0u;
-    /* casio_cassiopeia_em500_ppc2000 wavedev.dll dword_F622D4 @0xF622E4 lhu (IST decode). */
     static constexpr uint32_t kOffStatus8A8 = 0x08A8u;
     /* casio_cassiopeia_em500_ppc2000 wavedev.dll CURRENT start/end + NEXT start/end, end inclusive:
        sub_F615D8 @0xF615E4/@0xF615EE/@0xF615F8/@0xF61602 programs all four, sub_F61614
        @0xF61624/@0xF6162E only 0x8B8/0x8BC. */
     static constexpr uint32_t kOffDescLo = 0x08B0u;
     static constexpr uint32_t kOffDescHi = 0x08BCu;
-    /* casio_cassiopeia_em500_ppc2000 wavedev.dll service gate, sub_F614E4 @0xF61512 sw 1; read by
-       the IST decode dword_F622D4 @0xF622E0. */
     static constexpr uint32_t kOffGate8C4 = 0x08C4u;
-    /* casio_cassiopeia_em500_ppc2000 wavedev.dll interrupt ack pair: sub_F614E4 @0xF61520 sw 0x11 /
-       @0xF6151A sh 0x11, dword_F622D4 @0xF622EC/@0xF622F4 sh 0x11, sub_F62520 @0xF6259E/@0xF625A6
-       sh 0x10 then @0xF625B0/@0xF625B8 sh 0x11. */
     static constexpr uint32_t kOffAckL8C8 = 0x08C8u;
     static constexpr uint32_t kOffAckR8CC = 0x08CCu;
 
@@ -118,19 +108,12 @@ private:
     bool Streaming() const { return PlayEnabled() || CaptureEnabled(); }
     uint16_t Channels() const { return (reg_888_ & 0x2u) != 0u ? 1u : 2u; }
 
-    struct Block {
-        uint32_t va     = 0;
-        uint32_t length = 0;
-        uint64_t end    = 0;
-    };
-
     uint32_t FrameBytes() const;
     void     OnLatchWrite(uint32_t value, uint32_t keep_mask);
     void     OnChannelWrite(uint32_t value);
-    void     RequireStreamFormat();
+    void     FollowStreamFormat();
     void     StartStream();
     void     QueueDescriptor(uint32_t start_index);
-    void     ArmBlockEndLocked();
     void     RestartHostOutput();
     void     OnRateChange();
     void     OnBlockEnd();
@@ -144,8 +127,7 @@ private:
     const CasioJx670DmaBlock*   dma_block_ = nullptr;
 
     GuestCycleClock*        clock_ = nullptr;
-    GuestCycleClock::Event* event_ = nullptr;
-    RatedTickCount          frames_;
+    CasioJx670BlockTimeline timeline_;
 
     mutable std::mutex mtx_;
 
@@ -163,16 +145,9 @@ private:
 
     std::atomic<uint16_t> status_8A8_{0};
 
-    /* wavedev.dll loc_F618CC @0xF61930 jal loc_F61998 ($a1=0) / @0xF61938 ($a1=1);
-       sub_F615D8 @0xF615E4 0x8B0 / @0xF615EE 0x8B4 / @0xF615F8 0x8B8 / @0xF61602
-       0x8BC; sub_F61614 @0xF61624 0x8B8 / @0xF6162E 0x8BC. */
-    static constexpr uint32_t kMaxQueued = 2;
-    Block    blocks_[kMaxQueued] = {};
-    uint32_t queued_      = 0;
     uint32_t rate_hz_     = 0;
     uint16_t channels_    = 0;
     bool     capture_     = false;
-    bool     ran_dry_     = false;
 };
 
 }

@@ -9,6 +9,12 @@
 
 namespace cerfcore {
 
+namespace {
+
+constexpr double kConvertHeadroom = 1.25;
+
+}
+
 void PacedWaveOut::Start(Fatal& fatal, InstanceThreads& threads, AudioOutputs* outputs, const char* log_tag,
                          uint32_t rate_hz, uint16_t channels, uint16_t bits) {
     fatal_   = &fatal;
@@ -21,8 +27,8 @@ void PacedWaveOut::Start(Fatal& fatal, InstanceThreads& threads, AudioOutputs* o
     sink_.Start(
         fatal, threads, outputs->CreateOutput(log_tag),
         [this] {
-            std::lock_guard<std::mutex> lk(audio_mutex_);
-            ApplyFormatLocked();
+            std::unique_lock<std::mutex> lk(audio_mutex_);
+            OpenDevice(lk);
         },
         [this](uint32_t command) { OnCommand(command); },
         [this](uint32_t slot) { OnBlockDone(slot); },
@@ -32,43 +38,29 @@ void PacedWaveOut::Start(Fatal& fatal, InstanceThreads& threads, AudioOutputs* o
 void PacedWaveOut::Stop() { sink_.Stop(); }
 
 void PacedWaveOut::SetFormat(uint32_t rate_hz, uint16_t channels, uint16_t bits) {
-    if (rate_hz != fmt_rate_.load(std::memory_order_acquire) ||
-        channels != fmt_channels_.load(std::memory_order_acquire) ||
-        bits != fmt_bits_.load(std::memory_order_acquire)) {
-        EndStreamBlock();
+    if (rate_hz == fmt_rate_.load(std::memory_order_acquire) &&
+        channels == fmt_channels_.load(std::memory_order_acquire) &&
+        bits == fmt_bits_.load(std::memory_order_acquire)) {
+        return;
     }
-    {
-        std::lock_guard<std::mutex> lk(audio_mutex_);
-        fmt_rate_.store(rate_hz, std::memory_order_release);
-        fmt_channels_.store(channels, std::memory_order_release);
-        fmt_bits_.store(bits, std::memory_order_release);
-    }
-    if (has_output_) sink_.PostCommand(kCommandSetFormat);
+    EndStreamBlock();
+    std::lock_guard<std::mutex> lk(audio_mutex_);
+    fmt_rate_.store(rate_hz, std::memory_order_release);
+    fmt_channels_.store(channels, std::memory_order_release);
+    fmt_bits_.store(bits, std::memory_order_release);
+    rate_match_.ResetHistory();
 }
 
-uint64_t PacedWaveOut::RequestedFormatLocked() const {
-    return static_cast<uint64_t>(fmt_rate_.load(std::memory_order_acquire)) |
-           (static_cast<uint64_t>(fmt_channels_.load(std::memory_order_acquire)) << 32) |
-           (static_cast<uint64_t>(fmt_bits_.load(std::memory_order_acquire)) << 48);
-}
-
-void PacedWaveOut::SwitchDeviceLocked(uint64_t format) {
-    const uint32_t rate     = static_cast<uint32_t>(format);
-    const uint16_t channels = static_cast<uint16_t>(format >> 32);
-    const uint16_t bits     = static_cast<uint16_t>(format >> 48);
-    sink_.EnsureFormat(rate, channels, bits, false);
-    device_format_ = format;
+void PacedWaveOut::OpenDevice(std::unique_lock<std::mutex>& lk) {
+    lk.unlock();
+    sink_.EnsureFormat(kDeviceRateHz, kDeviceChannels, kDeviceBits, false);
+    lk.lock();
+    device_set_ = true;
     ++device_epoch_;
     position_valid_ = false;
     LOG(Periph, "[%s] device format %u Hz x %u ch x %u bit open=%d\n",
-        log_tag_, rate, channels, bits, sink_.IsOpen() ? 1 : 0);
-}
-
-void PacedWaveOut::ApplyFormatLocked() {
-    const uint64_t format = RequestedFormatLocked();
-    if (static_cast<uint32_t>(format) == 0u) return;
-    if (pending_count_ == 0 && outstanding_ == 0 && format != device_format_)
-        SwitchDeviceLocked(format);
+        log_tag_, kDeviceRateHz, kDeviceChannels, kDeviceBits, sink_.IsOpen() ? 1 : 0);
+    FlushPendingBlockLocked();
 }
 
 bool PacedWaveOut::HasFreeSlotLocked() const {
@@ -78,13 +70,7 @@ bool PacedWaveOut::HasFreeSlotLocked() const {
 }
 
 void PacedWaveOut::FlushPendingBlockLocked() {
-    if (priming_) return;
-    while (pending_count_ != 0 && HasFreeSlotLocked()) {
-        const uint64_t format = pending_format_[pending_head_];
-        if (format != device_format_) {
-            if (outstanding_ != 0) return;
-            SwitchDeviceLocked(format);
-        }
+    while (!priming_ && device_set_ && pending_count_ != 0 && HasFreeSlotLocked()) {
         PlayLocked(pending_buffer_[pending_head_], pending_length_[pending_head_]);
         pending_head_ = (pending_head_ + 1u) % kPending;
         --pending_count_;
@@ -115,17 +101,9 @@ bool PacedWaveOut::ReleaseSlotLocked(uint32_t slot) {
 }
 
 void PacedWaveOut::OnCommand(uint32_t command) {
-    if (command == kCommandSetFormat) {
-        std::lock_guard<std::mutex> lk(audio_mutex_);
-        ApplyFormatLocked();
-        FlushPendingBlockLocked();
-        return;
-    }
-    if (command == kCommandFlushPending) {
-        std::lock_guard<std::mutex> lk(audio_mutex_);
-        FlushPendingBlockLocked();
-        ApplyFormatLocked();
-    }
+    if (command != kCommandFlushPending) return;
+    std::lock_guard<std::mutex> lk(audio_mutex_);
+    FlushPendingBlockLocked();
 }
 
 void PacedWaveOut::OnBlockDone(uint32_t slot) {
@@ -144,7 +122,6 @@ void PacedWaveOut::OnBlockDone(uint32_t slot) {
         }
     }
     FlushPendingBlockLocked();
-    ApplyFormatLocked();
 }
 
 void PacedWaveOut::BeginAudioOut() {
@@ -156,12 +133,14 @@ void PacedWaveOut::BeginAudioOut() {
     priming_        = outstanding_ == 0 && pending_count_ == 0;
     finished_       = false;
     stream_bytes_   = 0;
+    stage_frames_   = 0;
     output_active_.store(true, std::memory_order_release);
 }
 
 void PacedWaveOut::FinishAudioOut() {
     EndStreamBlock();
     std::lock_guard<std::mutex> lk(audio_mutex_);
+    if (output_active_.load(std::memory_order_acquire)) FlushStageLocked();
     finished_ = true;
     if (!priming_) return;
     priming_ = false;
@@ -181,6 +160,7 @@ void PacedWaveOut::StopAudioOut() {
     pending_head_  = 0;
     pending_count_ = 0;
     stream_bytes_  = 0;
+    stage_frames_  = 0;
     sink_.Reset();
     for (uint32_t i = 0; i < kSlots; ++i) {
         if (slot_busy_[i]) ++slot_stale_[i];
@@ -191,21 +171,18 @@ void PacedWaveOut::StopAudioOut() {
 
 void PacedWaveOut::SpliceOverDroppedLocked(const uint8_t* dropped, uint32_t length) {
     constexpr uint32_t kFadeFrames = 128;
-    const uint32_t chans  = fmt_channels_.load(std::memory_order_relaxed);
-    const uint32_t frame  = chans * 2u;
     const uint32_t last   = (pending_head_ + pending_count_ - 1u) % kPending;
-    if (pending_format_[last] != RequestedFormatLocked()) return;
     uint8_t*       tail   = pending_buffer_[last];
-    const uint32_t frames = std::min({ pending_length_[last] / frame,
-                                       length / frame, kFadeFrames });
-    uint8_t*       a = tail + pending_length_[last] - frames * frame;
-    const uint8_t* b = dropped + length - frames * frame;
+    const uint32_t frames = std::min({ pending_length_[last] / kDeviceFrameBytes,
+                                       length / kDeviceFrameBytes, kFadeFrames });
+    uint8_t*       a = tail + pending_length_[last] - frames * kDeviceFrameBytes;
+    const uint8_t* b = dropped + length - frames * kDeviceFrameBytes;
     for (uint32_t f = 0; f < frames; ++f) {
         const int32_t w_b = static_cast<int32_t>(f + 1);
         const int32_t w_a = static_cast<int32_t>(frames) - static_cast<int32_t>(f) - 1;
         const int32_t sum = static_cast<int32_t>(frames);
-        for (uint32_t c = 0; c < chans; ++c) {
-            const uint32_t off = f * frame + c * 2u;
+        for (uint32_t c = 0; c < kDeviceChannels; ++c) {
+            const uint32_t off = f * kDeviceFrameBytes + c * 2u;
             int16_t sa, sb;
             std::memcpy(&sa, a + off, 2);
             std::memcpy(&sb, b + off, 2);
@@ -224,35 +201,90 @@ uint32_t PacedWaveOut::QueuedBytesLocked() const {
     return bytes;
 }
 
-uint32_t PacedWaveOut::RateMatchLocked(const uint8_t* bytes, uint32_t length) {
+bool PacedWaveOut::ConvertLocked(const uint8_t* bytes, uint32_t length) {
     const uint32_t bits  = fmt_bits_.load(std::memory_order_relaxed);
     const uint32_t chans = fmt_channels_.load(std::memory_order_relaxed);
+    const uint32_t rate  = fmt_rate_.load(std::memory_order_relaxed);
+    if (rate == 0u) return false;
     if (bits != 16 || chans == 0 || chans > DynamicRateResampler::kMaxChannels) {
-        fatal_->Die("[%s] rate match on an unmodeled stream: %u ch x %u bit",
-                    log_tag_, chans, bits);
+        fatal_->Die("[%s] rate match on an unmodeled stream: %u ch x %u bit", log_tag_, chans, bits);
     }
     const uint32_t frame     = chans * 2u;
     const uint32_t in_frames = length / frame;
     std::memcpy(rate_in_, bytes, static_cast<size_t>(in_frames) * frame);
-    const double capacity = static_cast<double>(kSlots + kPending) * in_frames;
-    const double fill     = static_cast<double>(QueuedBytesLocked()) / frame;
-    /* Arntzen, "Dynamic Rate Control for Retro Game Emulators", §2.3: eq. (2) decreases
-       the ratio over half full and increases it below half full. */
+    const double   nominal  = static_cast<double>(kDeviceRateHz) / static_cast<double>(rate);
+    const double   capacity = static_cast<double>(kSlots + kPending) * kDeviceBlockFrames;
+    const uint32_t chunk    = std::max<uint32_t>(
+        1u, static_cast<uint32_t>(static_cast<double>(kConvertFrames) / (nominal * kConvertHeadroom)));
     set_point_frames_ = capacity / 2.0;
-    if (rate_match_.CountBlock()) rate_match_.Sample(DevicePositionLocked());
-    const uint32_t produced = rate_match_.Process(rate_in_, in_frames, chans, fill, capacity,
-                                                  rate_out_, kMaxBlock / frame);
-    if (produced == UINT32_MAX) {
-        fatal_->Die("[%s] rate match output of a %u-frame block overflows %u frames",
-                    log_tag_, in_frames, kMaxBlock / frame);
+    bool queued = true;
+    for (uint32_t done = 0; done < in_frames;) {
+        const uint32_t n = std::min(chunk, in_frames - done);
+        if (rate_match_.CountBlock()) rate_match_.Sample(DevicePositionLocked());
+        const double   fill = static_cast<double>(QueuedBytesLocked()) / kDeviceFrameBytes + stage_frames_;
+        const uint32_t produced =
+            rate_match_.Process(rate_in_ + static_cast<size_t>(done) * chans, n, chans, nominal, fill, capacity,
+                                rate_out_, kConvertFrames);
+        if (produced == UINT32_MAX) {
+            fatal_->Die("[%s] rate match output of a %u-frame chunk overflows %u frames",
+                        log_tag_, n, kConvertFrames);
+        }
+        queued = StageFramesLocked(rate_out_, produced, chans) && queued;
+        done += n;
     }
     double ratio = 0.0;
     if (rate_match_.TakeEstimate(&ratio)) {
         LOG(Periph, "[%s] rate match %.5f, queue %.0f of %.0f frames, starved %u, unfed %u\n",
-            log_tag_, ratio, fill, capacity, starved_, unfed_total_);
+            log_tag_, ratio, static_cast<double>(QueuedBytesLocked()) / kDeviceFrameBytes, capacity, starved_,
+            unfed_total_);
         starved_ = 0;
     }
-    return produced * frame;
+    return queued;
+}
+
+bool PacedWaveOut::StageFramesLocked(const int16_t* frames, uint32_t count, uint32_t channels) {
+    bool queued = true;
+    for (uint32_t f = 0; f < count; ++f) {
+        const int16_t* src = frames + static_cast<size_t>(f) * channels;
+        int16_t*       dst = stage_ + static_cast<size_t>(stage_frames_) * kDeviceChannels;
+        dst[0] = src[0];
+        dst[1] = channels == 1u ? src[0] : src[1];
+        if (++stage_frames_ == kDeviceBlockFrames) queued = FlushStageLocked() && queued;
+    }
+    return queued;
+}
+
+bool PacedWaveOut::FlushStageLocked() {
+    if (stage_frames_ == 0u) return true;
+    const uint32_t length = stage_frames_ * kDeviceFrameBytes;
+    stage_frames_ = 0;
+    return QueueDeviceBlockLocked(reinterpret_cast<const uint8_t*>(stage_), length);
+}
+
+bool PacedWaveOut::QueueDeviceBlockLocked(const uint8_t* bytes, uint32_t length) {
+    if (priming_ || !device_set_ || pending_count_ != 0 || !HasFreeSlotLocked()) {
+        if (pending_count_ == kPending) {
+            SpliceOverDroppedLocked(bytes, length);
+            LOG(Periph, "[%s] dropped a %u-byte block: pending stash full (%u) with %u outstanding\n",
+                log_tag_, length, pending_count_, outstanding_);
+            return false;
+        }
+        const uint32_t slot = (pending_head_ + pending_count_) % kPending;
+        std::memcpy(pending_buffer_[slot], bytes, length);
+        pending_length_[slot] = length;
+        ++pending_count_;
+        if (priming_ && static_cast<double>(QueuedBytesLocked()) / kDeviceFrameBytes >= set_point_frames_) {
+            priming_ = false;
+            LOG(Periph, "[%s] device starts at the set point, %u blocks queued\n",
+                log_tag_, pending_count_);
+            sink_.PostCommand(kCommandFlushPending);
+        }
+        return true;
+    }
+
+    ++unfed_total_;
+    PlayLocked(bytes, length);
+    return true;
 }
 
 DevicePosition PacedWaveOut::DevicePositionLocked() const {
@@ -262,7 +294,7 @@ DevicePosition PacedWaveOut::DevicePositionLocked() const {
     p.wall_s  = position_wall_s_;
     p.epoch   = device_epoch_;
     p.unfed   = position_unfed_;
-    p.rate_hz = static_cast<uint32_t>(device_format_);
+    p.rate_hz = device_set_ ? kDeviceRateHz : 0u;
     return p;
 }
 
@@ -342,38 +374,7 @@ bool PacedWaveOut::QueueOutput(const void* host_bytes, uint32_t length) {
 
     std::lock_guard<std::mutex> lk(audio_mutex_);
     if (!output_active_.load(std::memory_order_acquire)) return false;
-
-    length     = RateMatchLocked(static_cast<const uint8_t*>(host_bytes), length);
-    host_bytes = rate_out_;
-    if (length == 0) return true;
-
-    const uint64_t format = RequestedFormatLocked();
-    if (priming_ || format != device_format_ || pending_count_ != 0 || !HasFreeSlotLocked()) {
-        if (pending_count_ == kPending) {
-            SpliceOverDroppedLocked(static_cast<const uint8_t*>(host_bytes), length);
-            LOG(Periph, "[%s] dropped a %u-byte block: pending stash full (%u) with %u outstanding\n",
-                log_tag_, length, pending_count_, outstanding_);
-            return false;
-        }
-        const uint32_t slot = (pending_head_ + pending_count_) % kPending;
-        std::memcpy(pending_buffer_[slot], host_bytes, length);
-        pending_length_[slot] = length;
-        pending_format_[slot] = format;
-        ++pending_count_;
-        if (format != device_format_) sink_.PostCommand(kCommandSetFormat);
-        const uint32_t frame = fmt_channels_.load(std::memory_order_relaxed) * 2u;
-        if (priming_ && static_cast<double>(QueuedBytesLocked()) / frame >= set_point_frames_) {
-            priming_ = false;
-            LOG(Periph, "[%s] device starts at the set point, %u blocks queued\n",
-                log_tag_, pending_count_);
-            sink_.PostCommand(kCommandFlushPending);
-        }
-        return true;
-    }
-
-    ++unfed_total_;
-    PlayLocked(static_cast<const uint8_t*>(host_bytes), length);
-    return true;
+    return ConvertLocked(static_cast<const uint8_t*>(host_bytes), length);
 }
 
 }

@@ -3,6 +3,7 @@
 #include <cerfcore/peripherals/peripheral_base.h>
 
 #include "casio_jx670_audio.h"
+#include "casio_jx670_codec_port.h"
 #include "casio_jx670_display.h"
 #include "casio_jx670_eeprom.h"
 #include "casio_jx670_keys.h"
@@ -58,12 +59,12 @@ private:
     static constexpr uint32_t kWindowSize = 0x00240000u;
 
     void WriteReg(uint32_t off, uint32_t value);
-    void WriteCodecCommand(uint32_t value);
     bool WriteSysCtrl(uint32_t off, uint32_t value, uint32_t keep_mask);
     void UpdateIrqLine();
     uint16_t IntStatus() const;
 
     CasioJx670Audio audio_{emu_};
+    CasioJx670CodecPort codec_;
     CasioJx670Display display_;
     CasioJx670Eeprom eeprom_;
     CasioJx670Keys keys_;
@@ -86,12 +87,6 @@ private:
     uint32_t reg_a0dc_ = 0;
     /* nk_main_kernel.exe sub_9F08EE0C @0x9F08EE28/@0x9F08EE34. */
     uint16_t intcfg8404_ = 0;
-    /* wavedev.dll 0x03C0 register file; 0x03F4 data port latched by the 0x5000
-       read command @0xF629F6 and read at @0xF62A04. */
-    uint16_t codec_regs_[6] = {};
-    uint8_t  codec_written_ = 0;
-    uint32_t codec_data_ = 0;
-    bool     codec_data_valid_ = false;
     uint32_t latch1118_ = 0;
     /* nk_main_kernel.exe @0x9F035930 (sw 0x10), idle @0x9F0388F4 (lw; andi 1). */
     uint32_t latch130C_ = 0;

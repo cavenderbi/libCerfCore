@@ -22,7 +22,7 @@ void CasioJx670Audio::Init(CerfEmulator& emu,
     emu_ = &emu;
     on_irq_change_ = std::move(on_irq_change);
     clock_ = &emu.Get<GuestCycleClock>();
-    event_ = clock_->Add([this] { OnBlockEnd(); });
+    timeline_.Init(*clock_, clock_->Add([this] { OnBlockEnd(); }));
     clock_->RegisterRateListener([this] { OnRateChange(); });
     auto& reset = emu.Get<GuestCpuReset>();
     reset.RegisterResetListener([this](ResetLineKind) { OnResetLine(); });
@@ -36,13 +36,10 @@ void CasioJx670Audio::Init(CerfEmulator& emu,
 void CasioJx670Audio::OnResetLine() {
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        clock_->Disarm(event_);
+        timeline_.Reset();
         reg_880_ = reg_884_ = reg_888_ = reg_890_ = reg_898_ = reg_8A0_ = 0u;
         reg_8C4_ = reg_8C8_ = reg_8CC_ = 0u;
         std::fill(std::begin(desc_), std::end(desc_), 0u);
-        std::fill(std::begin(blocks_), std::end(blocks_), Block{});
-        queued_   = 0u;
-        ran_dry_  = false;
         rate_hz_  = 0u;
         channels_ = 0u;
         capture_  = false;
@@ -56,7 +53,7 @@ void CasioJx670Audio::SetRateDoubler(bool on) {
         std::lock_guard<std::mutex> lk(mtx_);
         rate_doubler_ = on;
     }
-    RequireStreamFormat();
+    FollowStreamFormat();
 }
 
 bool CasioJx670Audio::TryReadHalf(uint32_t off, uint16_t& out) {
@@ -70,7 +67,7 @@ bool CasioJx670Audio::TryReadHalf(uint32_t off, uint16_t& out) {
         case kOffCtrl880:   out = static_cast<uint16_t>(reg_880_); return true;
         case kOffEnable884:
             out = static_cast<uint16_t>(
-                reg_884_ | (queued_ != 0u ? kEnableBusyBit : 0u));
+                reg_884_ | (timeline_.Queued() != 0u ? kEnableBusyBit : 0u));
             return true;
         case kOffFormat888: out = static_cast<uint16_t>(reg_888_); return true;
         case kOffLatch8A0:  out = static_cast<uint16_t>(reg_8A0_); return true;
@@ -86,15 +83,11 @@ bool CasioJx670Audio::TryWriteHalf(uint32_t off, uint16_t value) {
             std::lock_guard<std::mutex> lk(mtx_);
             merge(off == kOffCtrl880 ? reg_880_ : reg_888_);
         }
-        RequireStreamFormat();
+        FollowStreamFormat();
         return true;
     }
     std::lock_guard<std::mutex> lk(mtx_);
     switch (off) {
-        /* dword_F622D4 @0xF62384 lhu 0x884 / @0xF62386 or 1 / @0xF62388 sh, loc_F61D94
-           @0xF61DB2-@0xF61DB8, sub_F62520 @0xF6257E-@0xF62586 and loc_F62984
-           @0xF62A38-@0xF62A3E / @0xF62A7E-@0xF62A86 read-modify-write 0x0884 with no
-           mask clearing bit2. */
         case kOffEnable884:
             reg_884_ = (reg_884_ & 0xFFFF0000u) |
                        (value & static_cast<uint16_t>(~kEnableBusyBit));
@@ -110,7 +103,7 @@ bool CasioJx670Audio::TryReadWord(uint32_t off, uint32_t& out) {
     switch (off) {
         case kOffCtrl880:   out = reg_880_; return true;
         case kOffEnable884:
-            out = reg_884_ | (queued_ != 0u ? kEnableBusyBit : 0u);
+            out = reg_884_ | (timeline_.Queued() != 0u ? kEnableBusyBit : 0u);
             return true;
         case kOffFormat888: out = reg_888_; return true;
         case kOffChan890:   out = reg_890_; return true;
@@ -124,20 +117,13 @@ bool CasioJx670Audio::TryReadWord(uint32_t off, uint32_t& out) {
 bool CasioJx670Audio::TryWriteWord(uint32_t off, uint32_t value) {
     if (off >= kOffDescLo && off <= kOffDescHi && (off & 3u) == 0u) {
         const uint32_t index = (off - kOffDescLo) / 4u;
-        uint32_t in_flight = 0;
-        bool     stored    = false;
+        bool refill = false;
         {
             std::lock_guard<std::mutex> lk(mtx_);
-            in_flight = queued_;
-            stored = queued_ == 0u ||
-                     (Running() && Streaming() && index >= kDescNextStart && queued_ == 1u);
-            if (stored) desc_[index] = value;
+            desc_[index] = value;
+            refill = index == kDescNextEnd && timeline_.Queued() == 1u;
         }
-        if (!stored) {
-            emu_->Get<Fatal>().Die("EM-500 audio: DMA descriptor 0x%04X write 0x%08X with %u "
-                                   "blocks in flight; not modeled", off, value, in_flight);
-        }
-        if (index == kDescNextEnd) QueueDescriptor(kDescNextStart);
+        if (refill) QueueDescriptor(kDescNextStart);
         return true;
     }
     switch (off) {
@@ -149,19 +135,16 @@ bool CasioJx670Audio::TryWriteWord(uint32_t off, uint32_t value) {
                 std::lock_guard<std::mutex> lk(mtx_);
                 (off == kOffCtrl880 ? reg_880_ : reg_888_) = value;
             }
-            RequireStreamFormat();
+            FollowStreamFormat();
             return true;
         default: break;
     }
     std::lock_guard<std::mutex> lk(mtx_);
     switch (off) {
         case kOffStrobe898:
-            /* loc_F618CC @0xF6196E sw $s1(=1); dword_F622D4 @0xF6238E sw $a3(=1)
-               gated on 0x0884 bit0 @0xF62380; loc_F61EAC @0xF61EF8 lw / @0xF61EFA
-               li $a2,2 / @0xF61EFC neg / @0xF61EFE and / @0xF61F00 sw. */
             if (value > 1u) {
                 emu_->Get<Fatal>().Die("EM-500 audio 0x0898 write 0x%08X outside the "
-                                       "loc_F618CC / dword_F622D4 / loc_F61EAC set", value);
+                                       "loc_F618CC / sub_F622D4 / loc_F61EAC set", value);
             }
             reg_898_ = value;
             return true;
@@ -182,7 +165,7 @@ void CasioJx670Audio::OnLatchWrite(uint32_t value, uint32_t keep_mask) {
         const bool was = Running();
         reg_8A0_ = (reg_8A0_ & keep_mask) | (value & ~keep_mask);
         started = !was && Running();
-        drained = was && !Running() && queued_ == 0u && !capture_;
+        drained = was && !Running() && timeline_.Queued() == 0u && !capture_;
         chan    = reg_890_;
     }
     if (started && (chan & (kChanPlay | kChanCapture)) == 0u) {
@@ -198,57 +181,53 @@ void CasioJx670Audio::OnChannelWrite(uint32_t value) {
         emu_->Get<Fatal>().Die("EM-500 audio: 0x0890 write 0x%08X enables playback and capture "
                                "together", value);
     }
-    bool     started      = false;
-    bool     clears_play  = false;
-    bool     latched_stop = false;
-    uint32_t in_flight    = 0;
+    bool aborted = false;
+    bool capture = false;
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        const bool was  = Streaming();
-        const bool stop = capture_ && CaptureEnabled() && (value & kChanCapture) == 0u &&
-                          queued_ != 0u;
-        in_flight    = queued_;
-        clears_play  = PlayEnabled() && (value & kChanPlay) == 0u && in_flight != 0u;
-        latched_stop = stop && Running();
-        if (!clears_play && !latched_stop) {
-            reg_890_ = value;
-            if (stop) {
-                clock_->Disarm(event_);
-                queued_ = 0u;
-            }
-            started  = !was && Streaming() && Running();
-        }
+        const uint32_t active = capture_ ? kChanCapture : kChanPlay;
+        aborted  = timeline_.Queued() != 0u && (reg_890_ & active) != 0u &&
+                   (value & active) == 0u;
+        reg_890_ = value;
+        if (aborted) timeline_.Abort();
+        capture = capture_;
     }
-    if (clears_play) {
-        emu_->Get<Fatal>().Die("EM-500 audio: 0x0890 write 0x%08X clears playback enable with %u "
-                               "blocks in flight; not modeled", value, in_flight);
-    }
-    if (latched_stop) {
-        emu_->Get<Fatal>().Die("EM-500 audio: 0x0890 write 0x%08X clears capture enable with the "
-                               "0x08A0 latch set and %u blocks in flight", value, in_flight);
-    }
-    if (started) StartStream();
+    if (aborted && !capture) speaker_->Abort();
 }
 
-void CasioJx670Audio::RequireStreamFormat() {
-    uint32_t select = 0, stream_rate = 0, queued = 0;
+void CasioJx670Audio::FollowStreamFormat() {
+    uint32_t select = 0, stream_rate = 0;
     uint16_t channels = 0, stream_channels = 0;
     bool     doubler = false;
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        if (!Running() && queued_ == 0u) return;
+        if (timeline_.Queued() == 0u) return;
         select          = reg_880_ & kRateSelectMask;
         doubler         = rate_doubler_;
         channels        = Channels();
         stream_rate     = rate_hz_;
         stream_channels = channels_;
-        queued          = queued_;
     }
     const uint32_t rate = ladder_->RequireRate(select, doubler);
     if (rate == stream_rate && channels == stream_channels) return;
-    emu_->Get<Fatal>().Die("EM-500 audio: the %u Hz x %u ch stream changed to %u Hz x %u ch "
-                           "with %u blocks in flight", stream_rate, stream_channels, rate,
-                           channels, queued);
+    bool capture = false;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (timeline_.Queued() == 0u) return;
+        LOG(Periph, "[Em500Audio] %u Hz x %u ch stream retimed to %u Hz x %u ch with %u blocks "
+                    "in flight\n", rate_hz_, channels_, rate, channels, timeline_.Queued());
+        const uint32_t old_frame_bytes = FrameBytes();
+        rate_hz_  = rate;
+        channels_ = channels;
+        timeline_.Retime(rate_hz_, old_frame_bytes, FrameBytes());
+        capture = capture_;
+    }
+    if (capture) {
+        mic_->Request(rate);
+        return;
+    }
+    speaker_->Abort();
+    RestartHostOutput();
 }
 
 uint32_t CasioJx670Audio::FrameBytes() const {
@@ -257,32 +236,31 @@ uint32_t CasioJx670Audio::FrameBytes() const {
 }
 
 void CasioJx670Audio::StartStream() {
-    uint32_t select    = 0;
-    bool     doubler   = false;
-    uint32_t in_flight = 0;
+    uint32_t select      = 0;
+    bool     doubler     = false;
+    uint32_t in_flight   = 0;
+    bool     was_capture = false;
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        select    = reg_880_ & kRateSelectMask;
-        doubler   = rate_doubler_;
-        in_flight = queued_;
+        select      = reg_880_ & kRateSelectMask;
+        doubler     = rate_doubler_;
+        in_flight   = timeline_.Queued();
+        was_capture = capture_;
     }
     if (in_flight != 0u) {
-        emu_->Get<Fatal>().Die("EM-500 audio: stream restart with %u blocks in flight; not "
-                               "modeled", in_flight);
+        LOG(Periph, "[Em500Audio] stream start with %u blocks in flight restarts the engine\n",
+            in_flight);
+        if (!was_capture) speaker_->Abort();
     }
     const uint32_t rate = ladder_->RequireRate(select, doubler);
     uint16_t channels = 0;
     bool     capture = false;
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        clock_->Disarm(event_);
-        queued_      = 0u;
-        ran_dry_     = false;
         rate_hz_     = rate;
         channels_    = Channels();
         capture_     = !PlayEnabled() && CaptureEnabled();
-        frames_.SetRate(clock_->ClockRate(), GuestCycleClock::Rate{rate_hz_, 1u});
-        frames_.Start(clock_->Cycles());
+        timeline_.Start(rate_hz_);
         channels = channels_;
         capture  = capture_;
     }
@@ -304,7 +282,6 @@ void CasioJx670Audio::QueueDescriptor(uint32_t start_index) {
     uint32_t rate_hz = 0;
     uint16_t channels = 0;
     bool     capture = false;
-    bool     dry = false;
     {
         std::lock_guard<std::mutex> lk(mtx_);
         if (!Running() || !Streaming()) return;
@@ -314,78 +291,53 @@ void CasioJx670Audio::QueueDescriptor(uint32_t start_index) {
         rate_hz = rate_hz_;
         channels = channels_;
         capture = capture_;
-        dry = ran_dry_;
-    }
-    if (dry) {
-        emu_->Get<Fatal>().Die("EM-500 audio: DMA descriptor 0x%08X..0x%08X queued after the "
-                               "stream ran dry; not modeled", start_va, end_va);
     }
     const uint32_t length = dma_block_->RequireBlock(start_va, end_va, rate_hz, channels, capture);
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        const uint64_t start = queued_ != 0u ? blocks_[queued_ - 1u].end
-                                             : frames_.TicksAt(clock_->Cycles());
-        blocks_[queued_] = Block{start_va, length, start + length / frame_bytes};
-        ++queued_;
-        if (queued_ == 1u) ArmBlockEndLocked();
+        timeline_.Push(start_va, length, frame_bytes);
     }
     if (!capture) speaker_->QueueBlock(start_va, length);
-}
-
-void CasioJx670Audio::ArmBlockEndLocked() {
-    clock_->Arm(event_, frames_.CycleOfTick(blocks_[0].end));
 }
 
 void CasioJx670Audio::OnRateChange() {
     std::lock_guard<std::mutex> lk(mtx_);
     if (rate_hz_ == 0u) return;
-    frames_.Rescale(clock_->Cycles(), clock_->ClockRate(), GuestCycleClock::Rate{rate_hz_, 1u});
-    if (queued_ != 0u) ArmBlockEndLocked();
+    timeline_.OnClockRate(rate_hz_);
 }
 
 void CasioJx670Audio::RestartHostOutput() {
-    Block    pending[kMaxQueued] = {};
-    uint32_t count = 0, rate = 0, frame_bytes = 0;
-    uint64_t frame = 0;
+    CasioJx670BlockTimeline::Block pending[CasioJx670BlockTimeline::kMaxQueued] = {};
+    uint32_t count = 0, rate = 0;
     uint16_t channels = 0;
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        count = queued_;
-        std::copy(blocks_, blocks_ + kMaxQueued, pending);
-        frame       = frames_.TicksAt(clock_->Cycles());
-        rate        = rate_hz_;
-        channels    = channels_;
-        frame_bytes = FrameBytes();
+        count    = timeline_.Pending(pending, FrameBytes());
+        rate     = rate_hz_;
+        channels = channels_;
     }
     speaker_->SetFormat(rate, channels, kBitsPerSample);
     speaker_->Begin();
-    if (count == 0u) return;
-    const int64_t left_frames = static_cast<int64_t>(pending[0].end - frame);
-    if (left_frames > 0) {
-        const uint32_t left = static_cast<uint32_t>(left_frames) * frame_bytes;
-        speaker_->QueueBlock(pending[0].va + pending[0].length - left, left);
-    }
-    for (uint32_t i = 1; i < count; ++i) speaker_->QueueBlock(pending[i].va, pending[i].length);
+    for (uint32_t i = 0; i < count; ++i) speaker_->QueueBlock(pending[i].va, pending[i].length);
 }
 
 void CasioJx670Audio::OnBlockEnd() {
     bool  drained = false;
-    Block captured;
+    bool  stopped = false;
+    CasioJx670BlockTimeline::Block captured;
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        if (capture_) captured = blocks_[0];
+        const CasioJx670BlockTimeline::Block head = timeline_.Pop();
+        if (capture_) captured = head;
         desc_[kDescCurStart] = desc_[kDescNextStart];
         desc_[kDescCurEnd] = desc_[kDescNextEnd];
-        blocks_[0] = blocks_[1];
-        --queued_;
-        if (queued_ != 0u) ArmBlockEndLocked();
-        else ran_dry_ = true;
-        /* casio_cassiopeia_em500_ppc2000 wavedev.dll loc_F61EAC @0xF61EBC sw 0 -> 0x08A0;
-           @0xF61EC8 lw 0x0884 / @0xF61ECC and 4 / @0xF61ECE beqz / @0xF61ED2 b. */
-        drained = queued_ == 0u && !Running() && !capture_;
+        const bool empty = timeline_.Queued() == 0u;
+        stopped = empty && Running();
+        drained = empty && !Running() && !capture_;
     }
     if (captured.length != 0u) mic_->WriteBlock(captured.va, captured.length);
-    status_8A8_.fetch_or(kStatusBlockDone, std::memory_order_acq_rel);
+    if (stopped) status_8A8_.store(kStatusStopped, std::memory_order_release);
+    else status_8A8_.fetch_or(kStatusBlockDone, std::memory_order_acq_rel);
     on_irq_change_();
     if (drained) speaker_->Finish();
 }
@@ -404,23 +356,10 @@ void CasioJx670Audio::SaveState(StateWriter& w) const {
     w.Write("reg_8CC", reg_8CC_);
     w.Write<uint8_t>("rate_doubler", rate_doubler_ ? 1u : 0u);
     w.Write("status_8A8", status_8A8_.load(std::memory_order_acquire));
-    const uint64_t now       = clock_->Cycles();
-    const bool     streaming = rate_hz_ != 0u;
     w.Write("stream_rate", rate_hz_);
     w.Write("stream_channels", channels_);
     w.Write<uint8_t>("stream_capture", capture_ ? 1u : 0u);
-    w.Write("blocks_queued", queued_);
-    w.Write<uint8_t>("stream_ran_dry", ran_dry_ ? 1u : 0u);
-    for (const Block& b : blocks_) {
-        w.Write("block_va", b.va);
-        w.Write("block_length", b.length);
-        w.Write("block_end", b.end);
-    }
-    const RatedTickCount::Position at =
-        streaming ? frames_.PositionAt(now) : RatedTickCount::Position{};
-    w.Write("frame", at.ticks);
-    w.Write("frame_phase", at.phase);
-    w.Write("frame_phase_den", at.phase_den);
+    timeline_.SaveState(w, rate_hz_ != 0u);
 }
 
 void CasioJx670Audio::RestoreState(StateReader& r) {
@@ -443,31 +382,12 @@ void CasioJx670Audio::RestoreState(StateReader& r) {
     uint16_t status = 0;
     r.Read("status_8A8", status);
     status_8A8_.store(status, std::memory_order_release);
-    RatedTickCount::Position at;
     r.Read("stream_rate", rate_hz_);
     r.Read("stream_channels", channels_);
     uint8_t capture = 0;
     r.Read("stream_capture", capture);
     capture_ = capture != 0;
-    r.Read("blocks_queued", queued_);
-    uint8_t dry = 0;
-    r.Read("stream_ran_dry", dry);
-    ran_dry_ = dry != 0u;
-    for (Block& b : blocks_) {
-        r.Read("block_va", b.va);
-        r.Read("block_length", b.length);
-        r.Read("block_end", b.end);
-    }
-    r.Read("frame", at.ticks);
-    r.Read("frame_phase", at.phase);
-    r.Read("frame_phase_den", at.phase_den);
-
-    clock_->Disarm(event_);
-    if (rate_hz_ == 0u) return;
-    frames_.SetRate(clock_->ClockRate(), GuestCycleClock::Rate{rate_hz_, 1u});
-    frames_.PlaceAt(clock_->Cycles(), at);
-    if (queued_ == 0u) return;
-    ArmBlockEndLocked();
+    timeline_.RestoreState(r, rate_hz_);
 }
 
 void CasioJx670Audio::PostRestore() {
@@ -475,7 +395,7 @@ void CasioJx670Audio::PostRestore() {
     uint32_t rate    = 0;
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        if (queued_ == 0u && !Running()) return;
+        if (timeline_.Queued() == 0u && !Running()) return;
         capture = capture_;
         rate    = rate_hz_;
     }

@@ -26,9 +26,6 @@ constexpr uint32_t kOffCtrl8904 = 0x8904u;
 constexpr uint32_t kOffSysCtrlLo = 0x0010u;
 constexpr uint32_t kOffSysCtrlHi = 0x004Cu;
 
-/* nk_main_kernel.exe @0x9F036130 lui $a0, 0xAA00 / @0x9F036134 lh 0xAA000004 /
-   @0x9F036138-@0x9F036154 andi per source; bit8 -> loc_9F03703C, which reads
-   0x089C bit7 and returns SYSINTR 0x14 @0x9F037248. */
 constexpr uint32_t kOffIntStatus0004 = 0x0004u;
 constexpr uint16_t kIntStatusAudio   = 0x100u;
 /* casio_cassiopeia_em500_ppc2000 nk_main_kernel.exe @0x9F036180 andi 0x200 -> loc_9F03623C
@@ -104,27 +101,7 @@ constexpr uint32_t kSysCtrlWritten[] = {
     0x3Cu, 0x3Cu, 0x30u, 0x3Cu, 0x30u, 0x30u, 0x30u, 0x30u,
 };
 
-/* wavedev.dll sub_F616F4 @0xF616FE (sw 1 -> 0x1118); 0x3C4 polls are lw+beqz. */
-constexpr uint32_t kOffCodecCmd   = 0x03C0u;
-constexpr uint32_t kOffCodecReady = 0x03C4u;
-constexpr uint32_t kOffCodecData  = 0x03F4u;
 constexpr uint32_t kOffLatch1118  = 0x1118u;
-
-/* wavedev.dll 0x03C0 command = [bit15 write][bits14:12 register][bits11:0 data]:
-   0x8083 reg0 @0xF62BAC, 0x900C reg1 @0xF62B76, 0xA010 reg2 @0xF62B88, 0xB047
-   reg3 @0xF62B9A, 0xC000 reg4 @0xF61888, 0xD007 reg5 @0xF6172C. Read 0x5000 reg5
-   @0xF629F6, consumed @0xF62A04 lw 0x3F4. */
-constexpr uint32_t kCodecWriteBit   = 0x8000u;
-constexpr uint32_t kCodecIndexShift = 12u;
-constexpr uint32_t kCodecIndexMask  = 0x7u;
-constexpr uint32_t kCodecDataMask   = 0x0FFFu;
-constexpr uint32_t kCodecReadIndex  = 5u;
-constexpr uint32_t kCodecRegCount   = 6u;
-
-/* loc_F62984 @0xF62A20 sll $v1, $a1, 7 / @0xF62A24 or $v0(=0xD007) / @0xF62A26 sw
-   0x3C0: the ladder's doubler lands in register 5 bit7. */
-constexpr uint32_t kCodecRateReg    = 5u;
-constexpr uint32_t kCodecDoublerBit = 0x80u;
 
 /* nk_main_kernel.exe @0x9F035930 (sw 0x10), idle sub_9F038554 @0x9F0388F4
    (lw; andi 1). */
@@ -155,6 +132,7 @@ bool CasioJx670Companion::ShouldRegister() {
 
 void CasioJx670Companion::OnReady() {
     audio_.Init(emu_, [this] { UpdateIrqLine(); });
+    codec_.Init(emu_, [this](bool on) { audio_.SetRateDoubler(on); });
     display_.Init(emu_);
     modem_ = &emu_.Get<CasioJx670Modem>();
     touch_.Init(emu_, [this] { UpdateIrqLine(); });
@@ -178,19 +156,22 @@ void CasioJx670Companion::PowerOnRegisters() {
     reg_1110_ = reg_1054_ = reg_a0dc_ = 0;
     intcfg8404_ = 0;
     socket_.PowerOnRegisters();
-    for (uint16_t& v : codec_regs_) v = 0;
-    codec_written_    = 0;
-    codec_data_       = 0;
-    codec_data_valid_ = false;
+    codec_.PowerOnRegisters();
     latch1118_ = latch130C_ = adc_ctrl_89C_ = 0;
     for (uint32_t& v : sib_regs_) v = 0;
     for (std::atomic<uint32_t>& v : sys_ctrl_) v.store(0u, std::memory_order_release);
 }
 
 uint16_t CasioJx670Companion::IntStatus() const {
-    return static_cast<uint16_t>((audio_.IrqPending() ? kIntStatusAudio : 0u) |
+    const uint32_t mask =
+        sys_ctrl_[(kOffIntMask0030 - kOffSysCtrlLo) / 4u].load(std::memory_order_acquire);
+    const uint32_t key_channel =
+        sys_ctrl_[(kOffKeyChannel0014 - kOffSysCtrlLo) / 4u].load(std::memory_order_acquire);
+    const bool audio = audio_.IrqPending() && (mask & kIntMaskAudio) != 0u;
+    const bool keys  = keys_.IrqPending() && (key_channel & kKeyChannelEnable) != 0u;
+    return static_cast<uint16_t>((audio ? kIntStatusAudio : 0u) |
                                  (touch_.IrqPending() ? kIntStatusTouch : 0u) |
-                                 (keys_.IrqPending() ? kIntStatusKeys : 0u));
+                                 (keys ? kIntStatusKeys : 0u));
 }
 
 uint8_t CasioJx670Companion::ReadByte(uint32_t addr) {
@@ -248,15 +229,7 @@ uint32_t CasioJx670Companion::ReadWord(uint32_t addr) {
     if (off == kOffAdcCtrl89C) return adc_ctrl_89C_;
     if (uint32_t ev; eeprom_.TryReadWord(off, ev)) return ev;
     if (uint32_t av; audio_.TryReadWord(off, av)) return av;
-    /* wavedev.dll 0x3C4 ready polls (lw+beqz, e.g. @0xF6255E-0xF62578). */
-    if (off == kOffCodecReady) return 1u;
-    if (off == kOffCodecData) {
-        if (!codec_data_valid_) {
-            emu_.Get<Fatal>().Die("EM-500 companion codec data port 0x03F4 read with no "
-                                  "preceding 0x03C0 read command");
-        }
-        return codec_data_;
-    }
+    if (uint32_t cv; codec_.TryReadWord(off, cv)) return cv;
     if (off == kOffCtrlA0D4) return ctrl_a0d4_;
     if (off == kOffClk8004) return clk8004_;
     if (off == kOffCause8800) return 0u;
@@ -316,6 +289,7 @@ void CasioJx670Companion::WriteWord(uint32_t addr, uint32_t value) {
 }
 
 void CasioJx670Companion::WriteReg(uint32_t off, uint32_t value) {
+    if (codec_.TryWriteWord(off, value)) return;
     switch (off) {
         case kOffCtrl8904:
             if (!SetsOnly(value, kCtrl8904Written)) break;
@@ -349,7 +323,6 @@ void CasioJx670Companion::WriteReg(uint32_t off, uint32_t value) {
             if (!SetsOnly(value, kClk8004Written)) break;
             clk8004_ = value;
             return;
-        case kOffCodecCmd: WriteCodecCommand(value); return;
         /* nk_main_kernel.exe @0x9F033174/@0x9F0331B8 (sw of the folded 0x2C2/0x2C1),
            sub_9F03C104 @0x9F03C120, sub_9F03C140 @0x9F03C160 (0x301/0x300). */
         case kOffMboxCmd: mbox_cmd_ = value; return;
@@ -396,35 +369,7 @@ bool CasioJx670Companion::WriteSysCtrl(uint32_t off, uint32_t value, uint32_t ke
 
 void CasioJx670Companion::UpdateIrqLine() {
     std::lock_guard<std::mutex> lk(irq_mtx_);
-    const uint32_t mask =
-        sys_ctrl_[(kOffIntMask0030 - kOffSysCtrlLo) / 4u].load(std::memory_order_acquire);
-    const bool audio = audio_.IrqPending() && (mask & kIntMaskAudio) != 0u;
-    const uint32_t key_channel =
-        sys_ctrl_[(kOffKeyChannel0014 - kOffSysCtrlLo) / 4u].load(std::memory_order_acquire);
-    const bool keys = keys_.IrqPending() && (key_channel & kKeyChannelEnable) != 0u;
-    emu_.Get<Vr41xxGiu>().SetPinLevel(kCompanionGiuPin, audio || keys || touch_.IrqPending());
-}
-
-void CasioJx670Companion::WriteCodecCommand(uint32_t value) {
-    const uint32_t index = (value >> kCodecIndexShift) & kCodecIndexMask;
-    if (value & kCodecWriteBit) {
-        if (index >= kCodecRegCount) {
-            emu_.Get<Fatal>().Die("EM-500 companion codec write command 0x%X targets "
-                                  "register %u", value, index);
-        }
-        codec_regs_[index] = static_cast<uint16_t>(value & kCodecDataMask);
-        codec_written_ |= static_cast<uint8_t>(1u << index);
-        if (index == kCodecRateReg)
-            audio_.SetRateDoubler((value & kCodecDoublerBit) != 0u);
-        return;
-    }
-    if (index != kCodecReadIndex ||
-        (codec_written_ & static_cast<uint8_t>(1u << index)) == 0u) {
-        emu_.Get<Fatal>().Die("EM-500 companion codec read command 0x%X targets register %u "
-                              "(written mask 0x%02X)", value, index, codec_written_);
-    }
-    codec_data_ = codec_regs_[index];
-    codec_data_valid_ = true;
+    emu_.Get<Vr41xxGiu>().SetPinLevel(kCompanionGiuPin, IntStatus() != 0u);
 }
 
 void CasioJx670Companion::SaveState(StateWriter& w) {
@@ -441,10 +386,7 @@ void CasioJx670Companion::SaveState(StateWriter& w) {
     w.Write("reg_a0dc", reg_a0dc_);
     socket_.SaveState(w);
     w.Write("intcfg8404", intcfg8404_);
-    for (uint16_t v : codec_regs_) w.Write("codec_regs", v);
-    w.Write("codec_written", codec_written_);
-    w.Write("codec_data", codec_data_);
-    w.Write<uint8_t>("codec_data_valid", codec_data_valid_ ? 1u : 0u);
+    codec_.SaveState(w);
     w.Write("latch1118", latch1118_);
     w.Write("latch130C", latch130C_);
     w.Write("adc_ctrl_89C", adc_ctrl_89C_);
@@ -472,12 +414,7 @@ void CasioJx670Companion::RestoreState(StateReader& r) {
     r.Read("reg_a0dc", reg_a0dc_);
     socket_.RestoreState(r);
     r.Read("intcfg8404", intcfg8404_);
-    for (uint16_t& v : codec_regs_) r.Read("codec_regs", v);
-    r.Read("codec_written", codec_written_);
-    r.Read("codec_data", codec_data_);
-    uint8_t data_valid = 0;
-    r.Read("codec_data_valid", data_valid);
-    codec_data_valid_ = data_valid != 0;
+    codec_.RestoreState(r);
     r.Read("latch1118", latch1118_);
     r.Read("latch130C", latch130C_);
     r.Read("adc_ctrl_89C", adc_ctrl_89C_);

@@ -33,26 +33,34 @@ public:
 private:
     void OnCommand(uint32_t command);
     void OnBlockDone(uint32_t slot);
-    void ApplyFormatLocked();
-    uint64_t RequestedFormatLocked() const;
-    void SwitchDeviceLocked(uint64_t format);
+    void OpenDevice(std::unique_lock<std::mutex>& lk);
     bool HasFreeSlotLocked() const;
     void FlushPendingBlockLocked();
     void PlayLocked(const uint8_t* bytes, uint32_t length);
     bool ReleaseSlotLocked(uint32_t slot);
     void SpliceOverDroppedLocked(const uint8_t* dropped, uint32_t length);
     uint32_t QueuedBytesLocked() const;
-    uint32_t RateMatchLocked(const uint8_t* bytes, uint32_t length);
+    bool ConvertLocked(const uint8_t* bytes, uint32_t length);
+    bool StageFramesLocked(const int16_t* frames, uint32_t count, uint32_t channels);
+    bool QueueDeviceBlockLocked(const uint8_t* bytes, uint32_t length);
+    bool FlushStageLocked();
     DevicePosition DevicePositionLocked() const;
     void RefreshPositionLocked();
     uint32_t StreamFrameBytes() const;
     uint32_t StreamBlockBytes() const;
 
-    static constexpr uint32_t kCommandSetFormat    = 1;
     static constexpr uint32_t kCommandFlushPending = 2;
 
     static constexpr uint32_t kHostBlockFrames = 512;
     static constexpr uint32_t kHostBlockRateHz = 44100;
+
+    static constexpr uint32_t kDeviceRateHz      = 48000;
+    static constexpr uint16_t kDeviceChannels    = 2;
+    static constexpr uint16_t kDeviceBits        = 16;
+    static constexpr uint32_t kDeviceFrameBytes  = kDeviceChannels * kDeviceBits / 8u;
+    static constexpr uint32_t kDeviceBlockFrames = 512;
+    static constexpr uint32_t kDeviceBlockBytes  = kDeviceBlockFrames * kDeviceFrameBytes;
+    static constexpr uint32_t kConvertFrames     = 8192;
 
     static constexpr uint32_t kSlots = WaveOutSink::kSlots;
 
@@ -60,20 +68,19 @@ private:
     Fatal*                fatal_   = nullptr;
     const char*           log_tag_ = "PacedWaveOut";
     bool                  has_output_ = false;
-    uint8_t               buffers_[kSlots][kMaxBlock] = {};
+    uint8_t               buffers_[kSlots][kDeviceBlockBytes] = {};
     uint32_t              slot_length_[kSlots] = {};
     bool                  slot_busy_[kSlots] = {};
     uint32_t              slot_stale_[kSlots] = {};
     uint32_t              outstanding_ = 0;
     static constexpr uint32_t kPending = 56;
-    uint8_t               pending_buffer_[kPending][kMaxBlock] = {};
+    uint8_t               pending_buffer_[kPending][kDeviceBlockBytes] = {};
     uint32_t              pending_length_[kPending] = {};
-    uint64_t              pending_format_[kPending] = {};
     uint32_t              pending_head_  = 0;
     uint32_t              pending_count_ = 0;
     uint8_t               stream_[kMaxBlock] = {};
     uint32_t              stream_bytes_ = 0;
-    uint64_t              device_format_ = 0;
+    bool                  device_set_ = false;
     std::mutex            audio_mutex_;
     DynamicRateResampler  rate_match_;
     bool                  device_started_ = false;
@@ -88,8 +95,10 @@ private:
     uint32_t              position_       = 0;
     double                position_wall_s_ = 0.0;
     uint32_t              position_unfed_ = 0;
-    int16_t               rate_in_[kMaxBlock / 2]  = {};
-    int16_t               rate_out_[kMaxBlock / 2] = {};
+    int16_t               rate_in_[kMaxBlock / 2] = {};
+    int16_t               rate_out_[kConvertFrames * DynamicRateResampler::kMaxChannels] = {};
+    int16_t               stage_[kDeviceBlockFrames * kDeviceChannels] = {};
+    uint32_t              stage_frames_ = 0;
     std::atomic<bool>     output_active_{false};
     std::atomic<uint32_t> fmt_rate_{0};
     std::atomic<uint16_t> fmt_channels_{0};

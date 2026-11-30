@@ -18,10 +18,11 @@ public:
     static constexpr uint32_t kMaxChannels = 2;
 
     void     Restart();
+    void     ResetHistory();
     void     DeviceStarted();
     bool     CountBlock();
     void     Sample(const DevicePosition& position);
-    uint32_t Process(const int16_t* in, uint32_t in_frames, uint32_t channels,
+    uint32_t Process(const int16_t* in, uint32_t in_frames, uint32_t channels, double nominal_ratio,
                      double fill_frames, double capacity_frames,
                      int16_t* out, uint32_t out_cap_frames);
     bool     TakeEstimate(double* ratio);
