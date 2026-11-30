@@ -26,6 +26,7 @@ bool MachineRequests::Fits(const MachineRequest& request, const MachineReply& re
         case MachineRequestKind::kDocuments:  return !reply.documents.empty();
         case MachineRequestKind::kSize:       return reply.size >= request.minimum && reply.size <= request.maximum;
         case MachineRequestKind::kOutputPath: return !reply.path.empty();
+        case MachineRequestKind::kText:       return !reply.text.empty();
     }
     return false;
 }

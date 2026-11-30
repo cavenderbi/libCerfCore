@@ -18,23 +18,24 @@ public:
     static constexpr const char* kForwardDisplayName = "Serial Port Forwarder";
 
     explicit SerialPcCard(CerfEmulator& emu);
-    SerialPcCard(CerfEmulator& emu, std::string host_com_port);
+    SerialPcCard(CerfEmulator& emu, std::string link);
     ~SerialPcCard() override;
 
     std::string DisplayName() const override {
-        return mode_ == Mode::HostForward ? kForwardDisplayName : kDisplayName;
+        return mode_ == Mode::HostLink ? kForwardDisplayName : kDisplayName;
     }
     PcmciaVoltageSense VoltageSense() const override { return { false, false, false }; }
     bool HoldsReadyBusyInReset() const override { return false; }
     CardFacts Facts() const override;
 
     void OnInserted() override;
+    bool OpenHostSide(HostSideFailure& failure) override;
 
     const char* SaveId() const override {
-        return mode_ == Mode::HostForward ? "serial_fwd" : "serial";
+        return mode_ == Mode::HostLink ? "serial_link" : "serial";
     }
     std::string SaveBinding() const override {
-        return mode_ == Mode::HostForward ? host_port_ : std::string();
+        return mode_ == Mode::HostLink ? link_ : std::string();
     }
     void SaveState(StateWriter& w) override;
     void RestoreState(StateReader& r) override;
@@ -81,9 +82,10 @@ private:
     bool    uart_irq_ = false;
     bool    powered_  = false;   /* no Vcc -> the card drives no pin, IRQ included */
 
-    enum class Mode { Modem, HostForward };
-    Mode         mode_ = Mode::Modem;
-    std::string  host_port_;
+    enum class Mode { Modem, HostLink };
+    Mode            mode_ = Mode::Modem;
+    std::string     link_;
+    SerialLinkFacts link_facts_;
     std::vector<uint8_t> cis_;   /* attribute-memory CIS, built per mode */
 
     /* The endpoint detaches through a raw SerialLine* at the UART in its dtor, so the

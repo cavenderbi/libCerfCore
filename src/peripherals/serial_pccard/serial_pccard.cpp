@@ -2,7 +2,7 @@
 
 #include "../serial/serial_endpoint.h"
 #include "../serial/modem_personality.h"
-#include "../serial/host_serial_forward.h"
+#include "../serial/serial_host_links.h"
 
 #include "../pcmcia/pcmcia_slot.h"
 #include <cerfcore/core/cerf_emulator.h>
@@ -20,13 +20,12 @@ constexpr uint8_t FCR_FCSR_INTR  = 0x02;   /* the bus-driver shared-ISR check bi
 }  /* namespace */
 
 SerialPcCard::SerialPcCard(CerfEmulator& emu) : PcmciaCard(emu) { BuildCis(); }
-SerialPcCard::SerialPcCard(CerfEmulator& emu, std::string host_com_port)
-    : PcmciaCard(emu), mode_(Mode::HostForward),
-      host_port_(std::move(host_com_port)) { BuildCis(); }
+SerialPcCard::SerialPcCard(CerfEmulator& emu, std::string link)
+    : PcmciaCard(emu), mode_(Mode::HostLink), link_(std::move(link)) { BuildCis(); }
 SerialPcCard::~SerialPcCard() = default;
 
 CardFacts SerialPcCard::Facts() const {
-    if (mode_ == Mode::HostForward) return SerialLinkFacts{host_port_};
+    if (mode_ == Mode::HostLink) return link_facts_;
     return NoCardFacts{};
 }
 
@@ -56,16 +55,33 @@ void SerialPcCard::BuildCis() {
     });
 }
 
+bool SerialPcCard::OpenHostSide(HostSideFailure& failure) {
+    if (mode_ != Mode::HostLink || endpoint_) return true;
+    SerialHostLinks::Link made = emu_.Get<SerialHostLinks>().Make(link_);
+    link_facts_                = made.facts;
+    if (!made.endpoint) {
+        failure = std::move(made.failure);
+        return false;
+    }
+    DeferredJobs* jobs = &emu_.Get<DeferredJobs>();
+    made.endpoint->SetOnBridgeDead([this, jobs](const char* reason, uint32_t code) {
+        PcmciaSlot*     slot = slot_;
+        const uint64_t  id   = card_id_;
+        HostSideFailure lost{reason, code, link_facts_.host_port};
+        jobs->Post([slot, id, lost] { slot->ReportCardFailure(id, lost); });
+    });
+    endpoint_ = std::move(made.endpoint);
+    return true;
+}
+
 void SerialPcCard::OnInserted() {
-    if (mode_ == Mode::HostForward) {
-        auto fwd = std::make_unique<HostSerialForward>(host_port_, emu_);
-        PcmciaSlot*    slot = slot_;
-        const uint64_t id   = card_id_;
-        DeferredJobs&  jobs = emu_.Get<DeferredJobs>();
-        fwd->SetOnBridgeDead([slot, id, &jobs](const char* reason, uint32_t code) {
-            jobs.Post([slot, id, reason, code] { slot->ReportCardFailure(id, reason, code); });
-        });
-        endpoint_ = std::move(fwd);
+    if (mode_ == Mode::HostLink) {
+        HostSideFailure failure;
+        if (!OpenHostSide(failure)) {
+            PcmciaSlot*    slot = slot_;
+            const uint64_t id   = card_id_;
+            emu_.Get<DeferredJobs>().Post([slot, id, failure] { slot->ReportCardFailure(id, failure); });
+        }
     } else {
         endpoint_ = std::make_unique<ModemPersonality>(
             emu_, "ppp:" + slot_->ObjectId());
@@ -81,7 +97,7 @@ void SerialPcCard::OnInserted() {
                             0u},
         Serial16550::Clock{1843200u, 1u}, *this);
     uart_->Port().SetActivityObject(slot_);
-    endpoint_->BindUart(*uart_);
+    if (endpoint_) endpoint_->BindUart(*uart_);
     uart_->SetEndpoint(endpoint_.get());
 }
 
@@ -171,9 +187,6 @@ uint16_t SerialPcCard::ReadIo16(uint32_t offset) {
     const uint16_t odd = ReadIo8(offset + 1u);
     return static_cast<uint16_t>(even | (odd << 8));
 }
-/* mode_/host_port_/cis_/endpoint_ are identity / host binding; the PCMCIA
-   config regs + the 16550 UART register file are the card state. uart_ is
-   built in OnInserted so it always exists while the card sits in a slot. */
 void SerialPcCard::SaveState(StateWriter& w) {
     w.Write("cor", cor_); w.Write("fcsr", fcsr_);
     w.Write<uint8_t>("uart_irq", uart_irq_ ? 1u : 0u);

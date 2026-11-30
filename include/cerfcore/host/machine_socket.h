@@ -43,8 +43,11 @@ struct NetworkCardFacts {
     bool operator==(const NetworkCardFacts&) const = default;
 };
 
+enum class SerialLinkKind : uint8_t { kHostPort, kTcpListen, kTcpConnect, kPipe, kPseudoTerminal };
+
 struct SerialLinkFacts {
-    std::string host_port;
+    SerialLinkKind kind = SerialLinkKind::kHostPort;
+    std::string    host_port;
 
     bool operator==(const SerialLinkFacts&) const = default;
 };

@@ -123,26 +123,31 @@ bool HostSerialPort::Open(const std::string& name, uint32_t& error) {
         error = static_cast<uint32_t>(errno);
         return false;
     }
-    impl_->fd = fd;
-    return true;
+    Impl& p     = *impl_;
+    p.fd        = fd;
+    int ends[2] = {-1, -1};
+    if (::pipe(ends) == 0) {
+        p.stop        = ends[0];
+        p.stop_signal = ends[1];
+        if (SetCloseOnExecNonBlocking(p.stop) && SetCloseOnExecNonBlocking(p.stop_signal) && p.pacer.Open(p.stop) &&
+            p.io_wait.Open(p.fd, p.stop))
+            return true;
+    }
+    error = static_cast<uint32_t>(errno);
+    Close();
+    return false;
 }
 
 void HostSerialPort::StartIo(uint32_t read_timeout_ms, uint32_t write_timeout_ms) {
     Impl& p            = *impl_;
     p.read_timeout_ms  = read_timeout_ms;
     p.write_timeout_ms = write_timeout_ms;
-    int ends[2]        = {-1, -1};
-    if (::pipe(ends) == 0) {
-        if (SetCloseOnExecNonBlocking(ends[0]) && SetCloseOnExecNonBlocking(ends[1]) &&
-            p.pacer.Open(ends[0])) {
-            p.stop        = ends[0];
-            p.stop_signal = ends[1];
-        } else {
-            ::close(ends[0]);
-            ::close(ends[1]);
-        }
+    uint8_t stale[16];
+    for (;;) {
+        const ssize_t n = ::read(p.stop, stale, sizeof stale);
+        if (n > 0 || (n < 0 && errno == EINTR)) continue;
+        break;
     }
-    p.io_wait.Open(p.fd, p.stop);
 }
 
 void HostSerialPort::Close() {
@@ -291,7 +296,6 @@ SerialIoResult HostSerialPort::WriteByte(uint8_t value, uint32_t& wrote, uint32_
 }
 
 bool HostSerialPort::PaceWait(int64_t monotonic_ticks) {
-    if (impl_->stop < 0) return true;
     const int64_t freq = MonotonicFrequency();
     const int64_t ns   = monotonic_ticks / freq * 1000000000 +
                          monotonic_ticks % freq * 1000000000 / freq;

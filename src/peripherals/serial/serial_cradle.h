@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cerfcore/host/machine_socket.h>
+#include "../../host/host_side_failure.h"
 
 #include <cstdint>
 #include <memory>
@@ -40,16 +41,16 @@ protected:
                         const std::string& argument) override;
 
 private:
-    enum class Plugged { None, Modem, Forward };
+    enum class Plugged { None, Modem, Link };
 
     static constexpr const char* kModemId   = "modem";
     static constexpr const char* kForwardId = "forward";
 
-    void Replug(Plugged plugged, std::string host_port);
+    void Replug(Plugged plugged, std::string link);
     void UnplugAt(uint64_t gen);
     void ReportFailure(uint64_t gen, const char* reason, uint32_t code);
-    void SetPluggedLocked(Plugged plugged, std::string host_port, bool power_up);
-    void Announce(Plugged before, Plugged after);
+    HostSideFailure SetPluggedLocked(Plugged plugged, std::string link, bool power_up);
+    void            Announce(Plugged before, Plugged after, HostSideFailure failure);
 
     CerfEmulator& emu_;
     SerialLine&    line_;
@@ -57,7 +58,8 @@ private:
 
     mutable std::mutex              mtx_;
     Plugged                         plugged_ = Plugged::None;
-    std::string                     host_port_;
+    std::string                     link_;
+    SerialLinkFacts                 facts_;
     std::unique_ptr<SerialEndpoint> endpoint_;
     uint64_t                        generation_ = 0;
     bool                            shut_down_  = false;

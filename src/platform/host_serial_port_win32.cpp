@@ -8,6 +8,8 @@
 #include "host_clock.h"
 #include "host_wait_timer.h"
 
+#include <initializer_list>
+
 namespace cerfcore {
 
 namespace host_platform {
@@ -32,8 +34,19 @@ bool HostSerialPort::Open(const std::string& name, uint32_t& error) {
         error = GetLastError();
         return false;
     }
-    impl_->handle = h;
-    return true;
+    Impl& p  = *impl_;
+    p.handle = h;
+    bool made = true;
+    for (HANDLE* event : {&p.read_event, &p.write_event, &p.stop_event}) {
+        if (!made) break;
+        *event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        made   = *event != nullptr;
+    }
+    if (made) made = p.pace_timer.Create();
+    if (made) return true;
+    error = GetLastError();
+    Close();
+    return false;
 }
 
 void HostSerialPort::StartIo(uint32_t read_timeout_ms, uint32_t write_timeout_ms) {
@@ -43,11 +56,7 @@ void HostSerialPort::StartIo(uint32_t read_timeout_ms, uint32_t write_timeout_ms
     to.ReadTotalTimeoutConstant   = read_timeout_ms;
     to.WriteTotalTimeoutConstant  = write_timeout_ms;
     SetCommTimeouts(impl_->handle, &to);
-
-    impl_->read_event  = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    impl_->write_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    impl_->stop_event  = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    impl_->pace_timer.Create();
+    ResetEvent(impl_->stop_event);
 }
 
 void HostSerialPort::Close() {
@@ -141,6 +150,7 @@ SerialIoResult HostSerialPort::Read(uint8_t* buf, uint32_t size, uint32_t& got,
         const HANDLE waits[2] = { impl_->read_event, impl_->stop_event };
         if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) != WAIT_OBJECT_0) {
             CancelIoEx(impl_->handle, &ov);
+            GetOverlappedResult(impl_->handle, &ov, &n, TRUE);
             return SerialIoResult::kStopped;
         }
         if (!GetOverlappedResult(impl_->handle, &ov, &n, FALSE)) n = 0;
@@ -163,6 +173,7 @@ SerialIoResult HostSerialPort::WriteByte(uint8_t value, uint32_t& wrote, uint32_
         const HANDLE waits[2] = { impl_->write_event, impl_->stop_event };
         if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) != WAIT_OBJECT_0) {
             CancelIoEx(impl_->handle, &ov);
+            GetOverlappedResult(impl_->handle, &ov, &n, TRUE);
             return SerialIoResult::kStopped;
         }
         if (!GetOverlappedResult(impl_->handle, &ov, &n, FALSE)) {
@@ -175,7 +186,6 @@ SerialIoResult HostSerialPort::WriteByte(uint8_t value, uint32_t& wrote, uint32_
 }
 
 bool HostSerialPort::PaceWait(int64_t monotonic_ticks) {
-    if (!impl_->pace_timer.Created()) return true;
     const int64_t freq = MonotonicFrequency();
     impl_->pace_timer.Arm(monotonic_ticks / freq * 1000000000 +
                           monotonic_ticks % freq * 1000000000 / freq);

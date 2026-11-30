@@ -333,7 +333,7 @@ void PcmciaSlot::RestoreSlotBodyLocked(StateReader& r, bool& ejected, bool& inse
     const PcmciaCardIdentity identity = PcmciaCardIdentity::Restore(r, "");
     if (const uint32_t frame = r.EnterFrame(); frame != 0u)
         r.Reject("PC Card body in frame 0x%X, this build writes frame 0", frame);
-    if (!card_ || identity.id != card_->SaveId()) {
+    if (!card_ || identity.id != card_->SaveId() || identity.binding != card_->SaveBinding()) {
         auto card = emu_.Get<PcmciaCardCatalog>().TryCreate(identity.id, identity.binding);
         if (!card) r.Reject("PC Card '%s' is unknown to this build", identity.id.c_str());
         if (card_) {
@@ -376,14 +376,12 @@ void PcmciaSlot::EjectCardIfResident(uint64_t card_id) {
     Announce(true, false);
 }
 
-void PcmciaSlot::ReportCardFailure(uint64_t card_id, const char* reason, uint32_t code) {
-    std::string subject;
+void PcmciaSlot::ReportCardFailure(uint64_t card_id, HostSideFailure failure) {
     {
         std::lock_guard<std::mutex> lk(bus_mutex_);
         if (shut_down_ || !card_ || card_->CardId() != card_id) return;
-        subject = card_->SaveBinding();
     }
-    Failed(reason, code, std::move(subject));
+    Failed(std::move(failure.reason), failure.code, std::move(failure.subject));
     EjectCardIfResident(card_id);
 }
 
@@ -422,7 +420,8 @@ void PcmciaSlot::Eject() {
 }
 
 void PcmciaSlot::CombinedSwap(std::unique_ptr<PcmciaCard> card) {
-    bool ejected = false;
+    bool            ejected = false;
+    HostSideFailure failure;
     for (;;) {
         const std::optional<uint64_t> gen = StopResidentHostIo();
         if (!gen) return;
@@ -436,6 +435,11 @@ void PcmciaSlot::CombinedSwap(std::unique_ptr<PcmciaCard> card) {
             gap_.Open();
             pins    = true;
             ejected = true;
+        }
+        if (!card->OpenHostSide(failure)) {
+            lk.unlock();
+            if (pins) host_.OnCardDetectChanged(*this);
+            break;
         }
         bool              replaced = false;
         const std::string name     = card->DisplayName();
@@ -452,7 +456,8 @@ void PcmciaSlot::CombinedSwap(std::unique_ptr<PcmciaCard> card) {
         if (pins) host_.OnCardDetectChanged(*this);
         break;
     }
-    Announce(ejected, true);
+    Announce(ejected, failure.reason.empty());
+    if (!failure.reason.empty()) Failed(std::move(failure.reason), failure.code, std::move(failure.subject));
 }
 
 std::optional<InsertedItem> PcmciaSlot::Inserted() const {

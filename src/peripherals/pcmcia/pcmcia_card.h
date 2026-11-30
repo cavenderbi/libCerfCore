@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cerfcore/host/machine_socket.h>
+#include "../../host/host_side_failure.h"
 
 #include <cstdint>
 #include <string>
@@ -78,6 +79,8 @@ public:
        NE2000 installs its NetworkBackend RX callback); slot_ is
        guaranteed valid from this point until destruction. */
     virtual void OnInserted() {}
+
+    virtual bool OpenHostSide(HostSideFailure&) { return true; }
 
     /* Slot forwards this during the quiesce phase, peers still alive. Detach
        from peers here (e.g. clear the NetworkBackend RX callback): a peer

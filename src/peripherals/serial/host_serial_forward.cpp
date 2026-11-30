@@ -4,7 +4,6 @@
 #include <cerfcore/core/instance_threads.h>
 #include <cerfcore/core/log.h>
 #include "../../platform/host_clock.h"
-#include <cerfcore/state/emulation_freeze.h>
 #include "uart_frame.h"
 
 #include <utility>
@@ -40,37 +39,23 @@ host_platform::SerialPortSettings ToPortSettings(const SerialLine::LineConfig& c
 }
 
 HostSerialForward::HostSerialForward(std::string host_port, CerfEmulator& emu)
-    : emu_(emu), port_name_(std::move(host_port)) {}
+    : HostIoEndpoint(emu), port_name_(std::move(host_port)) {}
 
-HostSerialForward::~HostSerialForward() { OnClose(); }
-
-void HostSerialForward::ReportDead(const char* reason, uint32_t code) {
-    if (dead_.exchange(true)) return;
-    on_dead_(reason, code);
+HostSerialForward::~HostSerialForward() {
+    OnClose();
+    port_.Close();
 }
 
-bool HostSerialForward::WithGuestAccess(const std::function<void()>& touch) {
-    auto& freeze = emu_.Get<EmulationFreeze>();
-    while (running_.load()) {
-        auto frozen = freeze.TryWorkerSection();
-        if (frozen.owns_lock()) {
-            touch();
-            return true;
-        }
-        if (port_.WaitStopped(1)) return false;
-    }
-    return false;
+bool HostSerialForward::Start(uint32_t& error) {
+    if (!port_.Open(port_name_, error)) return false;
+    LOG(Periph, "[SerialFwd] host %s is open\n", port_name_.c_str());
+    return true;
 }
+
+bool HostSerialForward::WaitStopped(uint32_t timeout_ms) { return port_.WaitStopped(timeout_ms); }
 
 void HostSerialForward::OnOpen() {
-    uint32_t err = 0;
-    if (!port_.Open(port_name_, err)) {
-        LOG(Caution, "[SerialFwd] cannot open host %s (err %u)\n", port_name_.c_str(), err);
-        if (uart_) uart_->SetModemInputs(false, false, false, false);
-        ReportDead("open_failed", err);
-        return;
-    }
-
+    if (running_.load()) return;
     ApplyLineConfig(uart_ ? uart_->GetLineConfig() : SerialLine::LineConfig{});
     {
         std::lock_guard<std::mutex> lk(ctl_mu_);
@@ -98,13 +83,21 @@ void HostSerialForward::OnOpen() {
 void HostSerialForward::OnClose() {
     StopHostIo();
     if (uart_) uart_->SetModemInputs(false, false, false, false);
-    port_.Close();
+    std::lock_guard<std::mutex> lk(ctl_mu_);
+    dtr_   = false;
+    rts_   = false;
+    break_ = false;
+    if (!port_.IsOpen()) return;
+    uint32_t err = 0;
+    port_.SetBreak(false, err);
+    port_.SetControlLines(false, false);
 }
 
 void HostSerialForward::StopHostIo() {
     if (uart_) uart_->SetLineConfigCallback(nullptr);
     running_.store(false);
     port_.RequestStop();
+    { std::lock_guard<std::mutex> lk(tx_mu_); }
     tx_cv_.notify_all();
     if (writer_.joinable()) writer_.join();
     if (reader_.joinable()) reader_.join();
@@ -112,7 +105,6 @@ void HostSerialForward::StopHostIo() {
 
 void HostSerialForward::ApplyLineConfig(const SerialLine::LineConfig& c) {
     std::lock_guard<std::mutex> lk(ctl_mu_);
-    if (!port_.IsOpen()) return;
     uint32_t err = 0;
     const host_platform::SerialConfigureResult result =
         port_.Configure(ToPortSettings(c, dtr_, rts_), err);
@@ -130,7 +122,7 @@ void HostSerialForward::ApplyLineConfig(const SerialLine::LineConfig& c) {
 }
 
 void HostSerialForward::OnGuestTx(const uint8_t* data, size_t n) {
-    if (!port_.IsOpen() || n == 0) return;
+    if (n == 0) return;
 #if CERF_DEV_MODE
     LOG(Periph, "[SerialFwd] TX guest->host %s n=%zu b0=0x%02X\n",
         port_name_.c_str(), n, data[0]);
@@ -146,7 +138,6 @@ void HostSerialForward::OnBreak(bool on) {
     {
         std::lock_guard<std::mutex> lk(ctl_mu_);
         break_ = on;
-        if (!port_.IsOpen()) return;
     }
     LOG(Periph, "[SerialFwd] break %s on host %s\n", on ? "on" : "off", port_name_.c_str());
     TxItem item{on ? TxItem::Kind::kBreakOn : TxItem::Kind::kBreakOff, 0u};
@@ -183,7 +174,7 @@ void HostSerialForward::ApplyControlLines(bool dtr, bool rts) {
 void HostSerialForward::ResendModemInputs() { last_ms_.store(kModemLinesUnpushed); }
 
 void HostSerialForward::PostRestore() {
-    if (!port_.IsOpen()) {
+    if (!running_.load()) {
         OnOpen();
         return;
     }
@@ -194,14 +185,6 @@ void HostSerialForward::PostRestore() {
 }
 
 void HostSerialForward::OnControlLines(bool dtr, bool rts) {
-    {
-        std::lock_guard<std::mutex> lk(ctl_mu_);
-        if (!port_.IsOpen()) {
-            dtr_ = dtr;
-            rts_ = rts;
-            return;
-        }
-    }
     TxItem item{TxItem::Kind::kLines, 0u};
     item.dtr = dtr;
     item.rts = rts;

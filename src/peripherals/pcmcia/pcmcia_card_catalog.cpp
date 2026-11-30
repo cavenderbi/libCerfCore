@@ -6,7 +6,7 @@
 #include "../compactflash/compactflash_commands.h"
 #include "../hp_f1252a/hp_f1252a_card.h"
 #include "../realtek_rtl8019/rtl8019.h"
-#include "../serial/serial_forward_commands.h"
+#include "../serial/serial_link_commands.h"
 #include "../serial_pccard/serial_pccard.h"
 
 #include <utility>
@@ -18,7 +18,7 @@ namespace {
 const char kIdCf[]        = "cf";
 const char kIdHpVga[]     = "hpvga";
 const char kIdSerial[]    = "serial";
-const char kIdSerialFwd[] = "serial_fwd";
+const char kIdSerialLink[] = "serial_link";
 const char kInsert[]      = "insert";
 
 }
@@ -40,9 +40,18 @@ void PcmciaCardCatalog::OnReady() {
                   [this](const std::string&) { return std::make_unique<HpF1252aCard>(emu_); });
     AddInsertOnly(kIdSerial, SerialPcCard::kDisplayName, insert,
                   [this](const std::string&) { return std::make_unique<SerialPcCard>(emu_); });
-    AddInsertOnly(kIdSerialFwd, SerialPcCard::kForwardDisplayName,
-                  [this] { return emu_.Get<SerialForwardCommands>().Commands(); },
-                  [this](const std::string& port) { return std::make_unique<SerialPcCard>(emu_, port); });
+    entries_.push_back(Entry{
+        kIdSerialLink, SerialPcCard::kForwardDisplayName, [this] { return emu_.Get<SerialLinkCommands>().Commands(); },
+        [this](MachineObject& socket, const std::string& command_id, const std::string& argument,
+               CardInserter inserter) {
+            emu_.Get<SerialLinkCommands>().Run(
+                socket, command_id, argument,
+                [this, insert = inserter.insert](const std::string& link) {
+                    insert(std::make_unique<SerialPcCard>(emu_, link));
+                },
+                inserter.fail);
+        },
+        [this](const std::string& link) { return std::make_unique<SerialPcCard>(emu_, link); }});
 }
 
 void PcmciaCardCatalog::AddInsertOnly(std::string id, std::string display_name, CommandList commands,

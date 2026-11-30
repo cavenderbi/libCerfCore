@@ -78,7 +78,7 @@ public:
     void InsertCard(std::unique_ptr<PcmciaCard> card);
 
     void EjectCardIfResident(uint64_t card_id);
-    void ReportCardFailure(uint64_t card_id, const char* reason, uint32_t code);
+    void ReportCardFailure(uint64_t card_id, HostSideFailure failure);
 
     /* Forward the CerfEmulator quiesce phase to the resident card so it can
        detach from peers before any service is destroyed. Owning controllers

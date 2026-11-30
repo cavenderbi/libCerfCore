@@ -14,7 +14,7 @@ namespace cerfcore {
 
 class MachineObject;
 
-enum class MachineRequestKind : uint8_t { kPath, kDocuments, kSize, kOutputPath };
+enum class MachineRequestKind : uint8_t { kPath, kDocuments, kSize, kOutputPath, kText };
 
 struct MachineRequest {
     uint64_t                 serial = 0;
@@ -26,6 +26,7 @@ struct MachineRequest {
     uint64_t                 maximum     = std::numeric_limits<uint64_t>::max();
     uint64_t                 recommended = 0;
     std::string              recommended_path;
+    std::string              recommended_text;
 };
 
 struct MachineReply {
@@ -33,6 +34,7 @@ struct MachineReply {
     std::string              path;
     std::vector<std::string> documents;
     uint64_t                 size = 0;
+    std::string              text;
 };
 
 class MachineRequests : public Service {
