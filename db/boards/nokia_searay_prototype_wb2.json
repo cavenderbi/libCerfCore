@@ -2,7 +2,7 @@
   "name": "Nokia SeaRay (prototype, WB2)",
   "short_name": "SeaRay",
   "board_family_id": "nokia_sea_ray",
-  "support_level": "no_support",
+  "support_level": "bootable_partial",
   "dynamic_scale_factor": -1,
   "board_config": {
     "touch_controller": {
