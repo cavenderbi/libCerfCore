@@ -6,6 +6,7 @@
 #include <cerfcore/socs/guest_cpu_reset.h>
 #include <cerfcore/state/state_stream.h>
 #include "../../peripherals/peripheral_dispatcher.h"
+#include "../../peripherals/rtc/rtc_host_sync.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -53,9 +54,13 @@ void Sh77xxRtc::OnReady() {
     stbcr_ = &emu_.Get<Sh77xxStbcr>();
     AttachOscillator();
     AttachDivider(kDividerPeriod);
-    cal_.SeedFromHost();
+    BcdCalendar::HostDate host;
+    uint32_t              year = 0;
+    if (emu_.Get<RtcHostSync>().HostTime(host, year)) cal_.Load(host, year);
     emu_.Get<GuestCpuReset>().RegisterResetListener([this](ResetLineKind kind) { OnReset(kind); });
     PowerOnReset();
+    emu_.Get<RtcHostSync>().RegisterTarget(
+        [this](const BcdCalendar::HostDate& synced, uint32_t rtc_year) { TakeHostTime(synced, rtc_year); });
     emu_.Get<PeripheralDispatcher>().Register(this);
 }
 
@@ -242,6 +247,14 @@ void Sh77xxRtc::WriteCounter(Cal::Counter counter, uint8_t value) {
     Compare();
 }
 
+void Sh77xxRtc::TakeHostTime(const BcdCalendar::HostDate& host, uint32_t year) {
+    Advance();
+    cal_.Load(host, year);
+    alarm_stale_ = true;
+    Compare();
+    Settle();
+}
+
 void Sh77xxRtc::WriteAlarm(uint32_t field, uint8_t value) {
     if (!Cal::AlarmFieldValid(field, value)) {
         emu_.Get<Fatal>().Die("Sh77xxRtc: alarm %u write 0x%02X enables a value outside its range", field, value);
@@ -276,7 +289,8 @@ uint8_t Sh77xxRtc::ReadByte(uint32_t addr) {
 void Sh77xxRtc::WriteByte(uint32_t addr, uint8_t value) {
     RequireClock("write", addr, value);
     Advance();
-    const uint32_t off = addr - MmioBase();
+    const bool     counted = start_ && OscillatorRunning();
+    const uint32_t off     = addr - MmioBase();
     if (off >= kOffCounter && off < kOffAlarm && (off & 1u) == 0u) {
         WriteCounter(static_cast<Cal::Counter>((off - kOffCounter) / 2u), value);
     } else if (off >= kOffAlarm && off < kOffRcr1 && (off & 1u) == 0u) {
@@ -289,6 +303,8 @@ void Sh77xxRtc::WriteByte(uint32_t addr, uint8_t value) {
         HaltUnsupportedAccess("WriteByte", addr, value);
     }
     Settle();
+    const bool adjusted = off == kOffRcr2 && (value & kRcr2Adj) != 0u;
+    if ((!counted && start_ && OscillatorRunning()) || adjusted) emu_.Get<RtcHostSync>().GuestSetTime();
 }
 
 void Sh77xxRtc::SaveState(StateWriter& w) {

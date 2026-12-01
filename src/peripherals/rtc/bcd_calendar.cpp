@@ -3,6 +3,7 @@
 #include <cerfcore/platform/host_local_time.h>
 
 #include <algorithm>
+#include <chrono>
 #include <ctime>
 
 namespace cerfcore {
@@ -73,6 +74,22 @@ bool BcdCalendar::NextDate(uint32_t& date, uint32_t& month, uint32_t& year) {
     month = 1u;
     if (++year <= 99u) return false;
     year = 0u;
+    return true;
+}
+
+int64_t BcdCalendar::EpochSeconds(uint32_t year, uint32_t month, uint32_t date, uint32_t hour,
+                                  uint32_t min, uint32_t sec) {
+    using namespace std::chrono;
+    const sys_days day{year_month_day{std::chrono::year{static_cast<int>(year)}, std::chrono::month{month},
+                                      std::chrono::day{date}}};
+    return (sys_seconds{day} + hours{hour} + minutes{min} + seconds{sec}).time_since_epoch().count();
+}
+
+bool BcdCalendar::SecondsSinceYear(uint32_t start_year, const HostDate& date, uint64_t& seconds) {
+    const int64_t since = EpochSeconds(date.year, date.month, date.date, date.hour, date.min, date.sec) -
+                          EpochSeconds(start_year, 1u, 1u, 0u, 0u, 0u);
+    if (since < 0) return false;
+    seconds = static_cast<uint64_t>(since);
     return true;
 }
 

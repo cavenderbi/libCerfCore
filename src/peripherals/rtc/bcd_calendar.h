@@ -35,6 +35,9 @@ public:
     static uint64_t SecondsToNextHour(uint32_t min, uint32_t sec);
     static uint64_t SecondsToNextDay(uint32_t hour, uint32_t min, uint32_t sec);
     static bool     NextDate(uint32_t& date, uint32_t& month, uint32_t& year);
+    static int64_t  EpochSeconds(uint32_t year, uint32_t month, uint32_t date, uint32_t hour, uint32_t min,
+                                 uint32_t sec);
+    static bool     SecondsSinceYear(uint32_t start_year, const HostDate& date, uint64_t& seconds);
     static HostDate HostNow();
 };
 

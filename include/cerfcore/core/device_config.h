@@ -75,6 +75,8 @@ struct LiveDeviceSettings {
     uint32_t board_configurable_screen_bpp      = 0;
     bool     board_configurable_screen_explicit = false;
 
+    std::map<std::string, BoardConfigEntry, std::less<>> board_config;
+
     std::string           guest_additions_color_scheme;
     int32_t               guest_additions_font_size            = 0;
     bool                  guest_additions_font_size_set        = false;

@@ -23,7 +23,7 @@ public:
     static bool    AlarmFieldValid(uint32_t field, uint8_t value);
     static bool    AlarmEnabled(const Alarm& alarm);
 
-    void     SeedFromHost();
+    void     Load(const HostDate& host, uint32_t rtc_year);
     uint32_t Value(Counter counter) const { return value_[counter]; }
     uint8_t  Register(Counter counter) const;
     bool     Write(Counter counter, uint8_t value);

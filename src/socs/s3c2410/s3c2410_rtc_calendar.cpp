@@ -8,14 +8,13 @@ bool S3C2410RtcCalendar::Valid() const {
            Holds(kDate, date) && date <= DaysInMonth(mon, year);
 }
 
-void S3C2410RtcCalendar::SeedFromHost() {
-    const HostDate host = HostNow();
+void S3C2410RtcCalendar::Load(const HostDate& host, uint32_t rtc_year) {
     sec  = host.sec;
     min  = host.min;
     hour = host.hour;
     date = host.date;
     mon  = host.month;
-    year = host.year % 100u;
+    year = rtc_year;
     day  = host.wday + 1u;
 }
 

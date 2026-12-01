@@ -6,6 +6,7 @@
 #include "../core/tick_scale.h"
 #include <cerfcore/host/guest_deep_sleep.h>
 #include "../execution/engine_bridge.h"
+#include "../peripherals/rtc/rtc_host_sync.h"
 #include <cerfcore/state/state_stream.h>
 
 namespace cerfcore {
@@ -22,6 +23,7 @@ constexpr uint32_t kRttrDelShift    = 16u;
 constexpr uint32_t kRttrDelMask     = 0x000003FFu;
 constexpr uint32_t kRtsrStatus      = IntelRtcCounter::kRtsrAl | IntelRtcCounter::kRtsrHz;
 constexpr uint32_t kRtsrEnables     = IntelRtcCounter::kRtsrAle | IntelRtcCounter::kRtsrHze;
+constexpr uint64_t kRcnrSpan        = 0x100000000ull;
 
 }
 
@@ -40,6 +42,23 @@ void IntelRtcCounter::Attach(uint64_t osc_num, uint64_t osc_den) {
     edge_ev_ = clk.Add([this] { Rearm(); });
     clk.RegisterRateListener([this] { OnRateChange(); });
     emu_.Get<GuestDeepSleep>().RegisterParkClock([this] { Rearm(); });
+}
+
+void IntelRtcCounter::JoinHostSync() {
+    host_sync_ = emu_.Get<RtcHostSync>().RegisterCounterTarget(kRcnrSpan, [this](uint64_t seconds) {
+        SetCount(static_cast<uint32_t>(seconds));
+    });
+}
+
+void IntelRtcCounter::CountWritten() {
+    if (host_sync_) emu_.Get<RtcHostSync>().GuestSetTime();
+}
+
+void IntelRtcCounter::SetCount(uint32_t count) {
+    Advance();
+    core_.rcnr = count;
+    Rearm();
+    on_status_();
 }
 
 uint64_t IntelRtcCounter::Core::Divider() const {
@@ -240,7 +259,10 @@ void IntelRtcCounter::Write(Reg reg, uint32_t a, uint32_t b) {
     on_status_();
 }
 
-void IntelRtcCounter::WriteRcnr(uint32_t v) { Write(kRegRcnr, v, 0u); }
+void IntelRtcCounter::WriteRcnr(uint32_t v) {
+    Write(kRegRcnr, v, 0u);
+    CountWritten();
+}
 void IntelRtcCounter::WriteRtar(uint32_t v) { Write(kRegRtar, v, 0u); }
 void IntelRtcCounter::WriteRttr(uint32_t v) { Write(kRegRttr, v, 0u); }
 void IntelRtcCounter::WriteRtsr(uint32_t v) { Write(kRegRtsr, v, 0u); }
@@ -253,6 +275,7 @@ void IntelRtcCounter::IncrementRcnr() {
     ++core_.rcnr;
     Rearm();
     on_status_();
+    CountWritten();
 }
 
 void IntelRtcCounter::ClearAlarmStatus() {

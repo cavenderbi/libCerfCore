@@ -31,8 +31,6 @@ public:
         Drive();
     }
 
-    int CalendarYearBase() const override { return 1980; }
-
     /* siemens_mp377 NK.bin RTC8564.dll sub_2B31150: the driver's init writes
        Control2 0x11, alarms 00, CLKOUT 00, timer control 0x82 and timer 01. */
     Retained RetainedRegisters() const override {

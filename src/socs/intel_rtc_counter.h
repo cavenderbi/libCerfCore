@@ -35,6 +35,7 @@ public:
 
     void Attach(uint64_t osc_num, uint64_t osc_den);
     void SetExtLand(ExtLand fn) { ext_land_ = std::move(fn); }
+    void JoinHostSync();
 
     void Advance();
     void Rearm();
@@ -56,6 +57,7 @@ public:
     void WriteRtsr(uint32_t v);
     void WriteExt(uint32_t a, uint32_t b);
     void IncrementRcnr();
+    void SetCount(uint32_t count);
     void ClearAlarmStatus();
     void SetOscRate(uint64_t osc_num, uint64_t osc_den);
     void ResetCounter();
@@ -97,6 +99,7 @@ private:
     void Write(Reg reg, uint32_t a, uint32_t b);
     bool CreditSpan(uint64_t ticks, uint64_t& slept, bool& park_start);
     void OnRateChange();
+    void CountWritten();
 
     CerfEmulator&         emu_;
     Traits                traits_;
@@ -109,6 +112,7 @@ private:
     uint64_t park_seen_  = 0;
     uint64_t park_ticks_ = 0;
     uint32_t park_from_  = 0;
+    bool     host_sync_  = false;
 
     GuestCycleClock::Event* edge_ev_ = nullptr;
 };

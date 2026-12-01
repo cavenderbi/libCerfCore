@@ -8,6 +8,7 @@
 #include <cerfcore/core/log.h>
 #include "../../core/tick_scale.h"
 #include "../../execution/guest_cycle_clock.h"
+#include "../rtc/rtc_host_sync.h"
 #include <cerfcore/state/state_stream.h>
 
 #include <cstdint>
@@ -67,6 +68,8 @@ public:
         calendar_.Materialize(registers_);
         calendar_.EvaluateAlarm(registers_);
         Rearm(now);
+        emu_.Get<RtcHostSync>().RegisterTarget(
+            [this](const BcdCalendar::HostDate& host, uint32_t year) { TakeHostTime(host, year); });
     }
 
     void OnShutdown() override {
@@ -80,11 +83,15 @@ public:
     }
 
     void WriteAt(uint8_t index, uint8_t value) override {
-        std::lock_guard<std::mutex> guard(mutex_);
-        const uint64_t now = clock_->Cycles();
+        std::unique_lock<std::mutex> guard(mutex_);
+        const uint64_t now     = clock_->Cycles();
+        const bool     stopped = Stopped();
         Materialize(now);
         WriteRegister(index, value, now);
         Service(now);
+        const bool released = stopped && !Stopped();
+        guard.unlock();
+        if (released) emu_.Get<RtcHostSync>().GuestSetTime();
     }
 
     /* Epson RTC-8564 ETM11J-07 section 13.1.8 (p. 16) and section 13.2.2
@@ -127,15 +134,29 @@ private:
     }
 
     void SeedCalendar(uint64_t now) {
-        int host_year = 0;
-        if (!calendar_.SeedFromHost(cpu_hz_, now, emu_.Get<Rtc8564Wiring>().CalendarYearBase(),
-                                    host_year)) {
-            emu_.Get<Fatal>().Die("RTC8564: host year %d is outside the calendar range of this "
-                                  "board, or the CPU clock overflows the cycle ratio", host_year);
-        }
+        BcdCalendar::HostDate host;
+        uint32_t              year   = 0;
+        const bool            loaded = emu_.Get<RtcHostSync>().HostTime(host, year)
+                                           ? calendar_.LoadHost(cpu_hz_, now, static_cast<uint8_t>(year), host)
+                                           : calendar_.Load(cpu_hz_, now, Cal::Time{}, 0u, 1u);
+        if (!loaded) RatioOverflow();
     }
 
     bool Stopped() const { return (registers_[kControl1] & kStop) != 0; }
+
+    void TakeHostTime(const BcdCalendar::HostDate& host, uint32_t year) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        const uint64_t now  = clock_->Cycles();
+        Materialize(now);
+        const bool     live = TimerRunning() && !Stopped();
+        const uint64_t left = live ? TimerLeft(now) : 0u;
+        if (!calendar_.LoadHost(cpu_hz_, now, static_cast<uint8_t>(year), host)) RatioOverflow();
+        calendar_.Materialize(registers_);
+        if (!Stopped()) calendar_.EvaluateAlarm(registers_);
+        if (live) SetTimerLeft(now, left);
+        alarm_known_ = false;
+        Service(now);
+    }
 
     void Materialize(uint64_t now) {
         if (Stopped()) {

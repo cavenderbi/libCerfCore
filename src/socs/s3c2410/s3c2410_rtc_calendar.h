@@ -26,7 +26,7 @@ public:
     uint32_t mon  = 1;
     uint32_t year = 0;
 
-    void SeedFromHost();
+    void Load(const HostDate& host, uint32_t rtc_year);
     void AdvanceSeconds(uint64_t secs);
 
     uint64_t SecondsToNextMinute() const;

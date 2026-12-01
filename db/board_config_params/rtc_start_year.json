@@ -1,0 +1,14 @@
+{
+  "name": "RTC start year",
+  "description": "The year from which the ROM counts its clock. A year that does not match the ROM shows a wrong date.",
+  "live": true,
+  "enum_values": [
+    { "id": "1850", "name": "1850" },
+    { "id": "1900", "name": "1900" },
+    { "id": "1901", "name": "1901" },
+    { "id": "1950", "name": "1950" },
+    { "id": "1970", "name": "1970" },
+    { "id": "2003", "name": "2003" },
+    { "id": "2010", "name": "2010" }
+  ]
+}

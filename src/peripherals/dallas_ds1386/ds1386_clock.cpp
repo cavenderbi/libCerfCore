@@ -25,16 +25,15 @@ void Ds1386Clock::Load(uint64_t hundredth, const Time& t) {
     check_known_ = false;
 }
 
-void Ds1386Clock::SeedFromHost(uint64_t hundredth) {
-    const HostDate host = HostNow();
-    Time           t;
+void Ds1386Clock::LoadHost(uint64_t hundredth, const HostDate& host, uint32_t rtc_year) {
+    Time t;
     t.sec   = static_cast<uint8_t>(host.sec);
     t.min   = static_cast<uint8_t>(host.min);
     t.hour  = static_cast<uint8_t>(host.hour);
     t.wday  = static_cast<uint8_t>(host.wday + 1u);
     t.date  = static_cast<uint8_t>(host.date);
     t.month = static_cast<uint8_t>(host.month);
-    t.year  = static_cast<uint8_t>(host.year % 100u);
+    t.year  = static_cast<uint8_t>(rtc_year);
     Load(hundredth, t);
 }
 

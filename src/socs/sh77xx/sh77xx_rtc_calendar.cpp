@@ -25,7 +25,6 @@ constexpr const char* kStateNames[Sh77xxRtcCalendar::kCounterCount] = {
 constexpr uint32_t kSecondsPerMinute = 60u;
 constexpr uint32_t kRoundUpSecond    = 30u;
 constexpr uint32_t kDaysPerWeek      = 7u;
-constexpr uint32_t kYearsPerCounter  = 100u;
 constexpr uint64_t kSecondsPerDay    = 86400u;
 constexpr uint64_t kCounterCycleDays = 36525u;
 constexpr uint64_t kOnsetSearchLimit = kDaysPerWeek * kCounterCycleDays * kSecondsPerDay;
@@ -49,15 +48,14 @@ bool Sh77xxRtcCalendar::AlarmEnabled(const Alarm& alarm) {
     return std::any_of(alarm.begin(), alarm.end(), [](uint8_t field) { return (field & kAlarmEnable) != 0u; });
 }
 
-void Sh77xxRtcCalendar::SeedFromHost() {
-    const HostDate host = HostNow();
+void Sh77xxRtcCalendar::Load(const HostDate& host, uint32_t rtc_year) {
     value_[kSecond]     = host.sec;
     value_[kMinute]     = host.min;
     value_[kHour]       = host.hour;
     value_[kWeekday]    = host.wday;
     value_[kDate]       = host.date;
     value_[kMonth]      = host.month;
-    value_[kYear]       = host.year % kYearsPerCounter;
+    value_[kYear]       = rtc_year;
 }
 
 uint8_t Sh77xxRtcCalendar::Register(Counter counter) const { return static_cast<uint8_t>(ToBcd(value_[counter])); }

@@ -9,6 +9,7 @@
 #include <cerfcore/host/guest_deep_sleep.h>
 #include <cerfengine/mips/mips_interrupt_channel.h>
 #include "../../peripherals/peripheral_dispatcher.h"
+#include "../../peripherals/rtc/rtc_host_sync.h"
 #include <cerfcore/state/state_stream.h>
 #include <cerfcore/socs/guest_cpu_reset.h>
 #include "vr41xx_icu.h"
@@ -24,6 +25,8 @@ namespace {
 constexpr uint16_t kRtcIntMask = 0x000Fu;   /* RTCINTREG D3:0 (UM 16.2.9 p353 == 17.2.9 p437) */
 
 constexpr uint64_t kNever = UINT64_MAX;
+
+constexpr uint64_t kEtimeTicksPerSecond = 32768u;
 
 }  /* namespace */
 
@@ -83,6 +86,15 @@ void Vr41xxRtc::OnReady() {
             static_cast<long long>(due));
         return due;
     });
+    host_sync_ = emu_.Get<RtcHostSync>().RegisterCounterTarget(
+        (kMask48 + 1u) / kEtimeTicksPerSecond, [this](uint64_t seconds) { TakeHostSeconds(seconds); });
+}
+
+void Vr41xxRtc::TakeHostSeconds(uint64_t seconds) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    etime_.Anchor(RtcTicksLocked(), seconds * kEtimeTicksPerSecond);
+    if (ecmp_armed_) ArmEcmpLocked();
+    UpdateLocked();
 }
 
 void Vr41xxRtc::OnRateChange() {
@@ -243,9 +255,9 @@ uint16_t Vr41xxRtc::RtclCntHalfLocked(int ch, bool high) {
     return static_cast<uint16_t>(high ? (count >> 16) & 0xFFu : count & 0xFFFFu);
 }
 
-void Vr41xxRtc::WriteEtimeHalfLocked(uint32_t half, uint16_t value) {
+bool Vr41xxRtc::WriteEtimeHalfLocked(uint32_t half, uint16_t value) {
     if (Model().time_pair_commit) {
-        if (!etime_latch_.Write(half, value)) return;
+        if (!etime_latch_.Write(half, value)) return false;
         etime_.Anchor(RtcTicksLocked(), etime_latch_.Value());
     } else {
         const uint64_t shift = half * 16u;
@@ -253,6 +265,7 @@ void Vr41xxRtc::WriteEtimeHalfLocked(uint32_t half, uint16_t value) {
         etime_.Anchor(RtcTicksLocked(), ((count & ~(0xFFFFull << shift)) | (uint64_t{value} << shift)) & kMask48);
     }
     if (ecmp_armed_) ArmEcmpLocked();
+    return true;
 }
 
 void Vr41xxRtc::WriteEcmpHalfLocked(uint32_t half, uint16_t value) {
@@ -344,11 +357,12 @@ uint16_t Vr41xxRtc::ReadHalf(uint32_t addr) {
 }
 
 void Vr41xxRtc::WriteHalf(uint32_t addr, uint16_t value) {
-    std::lock_guard<std::mutex> lk(mtx_);
+    std::unique_lock<std::mutex> lk(mtx_);
+    bool time_set = false;
     const uint32_t off = addr - MmioBase();
     switch (off) {
         case kEtimeL: case kEtimeM: case kEtimeH:
-            WriteEtimeHalfLocked((off - kEtimeL) / 2u, value);
+            time_set = WriteEtimeHalfLocked((off - kEtimeL) / 2u, value);
             break;
         case kEcmpL: case kEcmpM: case kEcmpH:
             WriteEcmpHalfLocked((off - kEcmpL) / 2u, value);
@@ -362,6 +376,8 @@ void Vr41xxRtc::WriteHalf(uint32_t addr, uint16_t value) {
         default: HaltUnsupportedAccess("RTC WriteHalf", addr, value);
     }
     UpdateLocked();
+    lk.unlock();
+    if (time_set && host_sync_) emu_.Get<RtcHostSync>().GuestSetTime();
 }
 
 /* ---- RTC2 MMIO (0x0B0001C0), via Vr41xxRtc2Mmio ---- */

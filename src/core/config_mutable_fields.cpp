@@ -1,10 +1,12 @@
 #include "config_mutable_fields.h"
 
+#include <cerfcore/core/board_database.h>
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/core/config_json.h>
 #include <cerfcore/core/config_reader.h>
 #include <cerfcore/core/device_config_keys.h>
 #include <cerfcore/core/ga_palette_json.h>
+#include <cerfcore/core/log.h>
 #include <cerfcore/core/share_folder_mount_name.h>
 
 #include <optional>
@@ -14,6 +16,37 @@
 namespace cerfcore {
 
 REGISTER_SERVICE(ConfigMutableFields);
+
+void ConfigMutableFields::LoadBoardConfig(const nlohmann::json& board, bool live,
+                                          std::map<std::string, BoardConfigEntry, std::less<>>& out,
+                                          const std::string& path) {
+    if (!board.contains(config_key::kConfig)) return;
+    auto&             reader = emu_.Get<ConfigReader>();
+    const auto&       c      = board[config_key::kConfig];
+    const std::string ctx    = CfgKeyPath({config_key::kBoard, config_key::kConfig});
+    if (!c.is_object()) reader.Fail(path, "'" + ctx + "' must be an object");
+    const auto& db = emu_.Get<BoardDatabase>();
+    for (const auto& [id, value] : c.items()) {
+        const std::string         key   = CfgKeyPath({ctx, id});
+        const DbBoardConfigParam* param = db.FindBoardConfigParam(id);
+        if (!param) {
+            if (!live) LOG(Cfg, "%s is not a board configuration parameter\n", key.c_str());
+            continue;
+        }
+        if (param->live != live) continue;
+        if (value.is_null()) {
+            out.erase(id);
+            continue;
+        }
+        out[id] = BoardConfigEntry{reader.ReadEnumId(value, param->enum_values, path, key), path};
+    }
+}
+
+void ConfigMutableFields::LoadBoardFields(const nlohmann::json& board, LiveDeviceSettings& live,
+                                          const std::string& path) {
+    LoadBoardConfig(board, true, live.board_config, path);
+    LoadScreenFields(board, live, path);
+}
 
 void ConfigMutableFields::LoadScreenFields(const nlohmann::json& board, LiveDeviceSettings& live,
                                            const std::string& path) {
@@ -170,7 +203,7 @@ void ConfigMutableFields::LoadAll(const nlohmann::json& root, LiveDeviceSettings
         const auto& b = root[config_key::kBoard];
         if (!b.is_object())
             emu_.Get<ConfigReader>().Fail(path, std::string("'") + config_key::kBoard + "' must be an object");
-        LoadScreenFields(b, live, path);
+        LoadBoardFields(b, live, path);
     }
     if (root.contains(config_key::kGuestAdditions)) {
         const auto& ga = root[config_key::kGuestAdditions];

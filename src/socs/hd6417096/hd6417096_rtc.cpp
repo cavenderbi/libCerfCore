@@ -7,6 +7,7 @@
 #include <cerfcore/state/state_stream.h>
 #include "../../peripherals/peripheral_dispatcher.h"
 #include "../../peripherals/rtc/bcd_calendar.h"
+#include "../../peripherals/rtc/rtc_host_sync.h"
 #include "../sh77xx/sh77xx_intc.h"
 #include "hd6417096_clock_seed.h"
 #include "hd6417096_id.h"
@@ -89,9 +90,11 @@ public:
         intc_ = &emu_.Get<Sh77xxIntc>();
         AttachOscillator();
         AttachDivider(kCrystalHz);
-        seconds_ = emu_.Get<Hd6417096ClockSeed>().PowerOnSeconds();
+        seconds_ = emu_.Get<Hd6417096ClockSeed>().SecondsAt(BcdCalendar::HostNow());
         emu_.Get<GuestCpuReset>().RegisterResetListener([this](ResetLineKind) { OnReset(); });
         emu_.Get<PeripheralDispatcher>().Register(this);
+        emu_.Get<RtcHostSync>().RegisterTarget(
+            [this](const BcdCalendar::HostDate& now, uint32_t) { TakeHostTime(now); });
     }
 
     uint32_t MmioBase() const override { return kClockBase; }
@@ -113,6 +116,7 @@ public:
 
     void WriteHalf(uint32_t addr, uint16_t value) override {
         Advance();
+        const bool was_held = Held();
         if (addr >= kTime && addr < kAlarm && (addr & 1u) == 0u) {
             WriteTime(addr, value);
         } else if (addr >= kAlarm && addr < kControl && (addr & 1u) == 0u) {
@@ -126,6 +130,7 @@ public:
             HaltUnsupportedAccess("WriteHalf", addr, value);
         }
         Settle();
+        if (was_held && !Held()) emu_.Get<RtcHostSync>().GuestSetTime();
     }
 
     void SaveState(StateWriter& w) override {
@@ -181,6 +186,13 @@ private:
             emu_.Get<Fatal>().Die("Hd6417096Rtc: the day count passes %llu", static_cast<unsigned long long>(kDayLimit - 1u));
         }
         if (AlarmOn() && from < alarm_seconds_ && alarm_seconds_ <= seconds_) flags_ |= kAlarmFlag;
+    }
+
+    void TakeHostTime(const BcdCalendar::HostDate& host) {
+        Advance();
+        if (Held()) return;
+        seconds_ = emu_.Get<Hd6417096ClockSeed>().SecondsAt(host);
+        Settle();
     }
 
     void MatchAlarm() {

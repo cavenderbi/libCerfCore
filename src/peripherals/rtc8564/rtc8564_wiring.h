@@ -19,7 +19,6 @@ public:
     };
 
     virtual void     SetInterrupt(bool active) = 0;
-    virtual int      CalendarYearBase() const = 0;
     virtual Retained RetainedRegisters() const = 0;
 };
 

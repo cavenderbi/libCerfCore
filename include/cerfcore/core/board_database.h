@@ -80,7 +80,9 @@ struct DbBoardConfigParam {
     std::string                  name;
     std::string                  generic_part_id;
     bool                         part_picker;
+    bool                         live;
     std::vector<ConfigEnumValue> enum_values;
+    std::string                  description;
 };
 
 struct DbBoardConfigSetting {
@@ -109,6 +111,7 @@ struct DbBoard {
     std::string                   rom_placing_mode;
     bool                          configurable_screen;
     uint32_t                      device_year;
+    std::optional<uint32_t>       rtc_year_base;
     std::optional<std::array<uint8_t, 3>> led_color;
     std::vector<std::string>              notes;
     std::vector<DbFeature>            features;

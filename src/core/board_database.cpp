@@ -45,6 +45,7 @@ constexpr char kDynamicScaleFactor[]       = "dynamic_scale_factor";
 constexpr char kRomPlacingMode[]           = "rom_placing_mode";
 constexpr char kConfigurableScreen[]       = "configurable_screen";
 constexpr char kDeviceYear[]               = "device_year";
+constexpr char kRtcYearBase[]              = "rtc_year_base";
 constexpr char kLedColor[]                 = "led_color";
 constexpr char kNotes[]                    = "notes";
 constexpr char kGenericPartId[]            = "generic_part_id";
@@ -70,6 +71,8 @@ constexpr char kBoardConfig[]              = "board_config";
 constexpr char kDefault[]                  = "default";
 constexpr char kEnumValues[]               = "enum_values";
 constexpr char kPartPicker[]               = "part_picker";
+constexpr char kLive[]                     = "live";
+constexpr char kDescription[]              = "description";
 constexpr char kPartId[]                   = "part_id";
 
 constexpr std::pair<std::string_view, SupportLevel> kSupportLevels[] = {
@@ -222,7 +225,8 @@ void BoardDatabase::OnReady() {
         const std::string generic = p.value(kGenericPartId, std::string());
         board_config_params_.push_back(DbBoardConfigParam{
             p.at(kId).get<std::string>(), picker ? GenericPart(generic).name : p.at(kName).get<std::string>(), generic,
-            picker, ParseParamValues(p.at(kEnumValues))});
+            picker, p.value(kLive, false), ParseParamValues(p.at(kEnumValues)),
+            p.value(kDescription, std::string())});
     }
 
     const json& families = root.at(kBoardFamilies);
@@ -250,6 +254,7 @@ void BoardDatabase::OnReady() {
         row.rom_placing_mode    = v.Value<std::string>(kRomPlacingMode);
         row.configurable_screen = v.ValueOr(kConfigurableScreen, false);
         row.device_year         = v.ValueOr(kDeviceYear, 0u);
+        if (v.Owner(kRtcYearBase).contains(kRtcYearBase)) row.rtc_year_base = v.Value<uint32_t>(kRtcYearBase);
         if (v.Owner(kLedColor).contains(kLedColor)) row.led_color = v.Value<std::array<uint8_t, 3>>(kLedColor);
         row.notes = family.value(kNotes, std::vector<std::string>());
         for (std::string& note : b.value(kNotes, std::vector<std::string>())) row.notes.push_back(std::move(note));

@@ -53,6 +53,7 @@ private:
     void     WriteRcr2(uint8_t value);
     void     WriteCounter(Sh77xxRtcCalendar::Counter counter, uint8_t value);
     void     WriteAlarm(uint32_t field, uint8_t value);
+    void     TakeHostTime(const BcdCalendar::HostDate& host, uint32_t year);
     uint64_t PeriodTicks() const;
 
     Sh77xxIntc*              intc_  = nullptr;

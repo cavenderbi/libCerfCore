@@ -69,11 +69,7 @@ bool Rtc8564Calendar::Load(uint64_t cpu_hz, uint64_t now, const Time& t, uint64_
     return true;
 }
 
-bool Rtc8564Calendar::SeedFromHost(uint64_t cpu_hz, uint64_t now, int year_base, int& host_year) {
-    const HostDate host = HostNow();
-    host_year           = static_cast<int>(host.year);
-    const int year      = host_year - year_base;
-    if (year < 0 || year > 99) return false;
+bool Rtc8564Calendar::LoadHost(uint64_t cpu_hz, uint64_t now, uint8_t year, const HostDate& host) {
     Time t;
     t.sec   = static_cast<uint8_t>(host.sec);
     t.min   = static_cast<uint8_t>(host.min);
@@ -81,7 +77,7 @@ bool Rtc8564Calendar::SeedFromHost(uint64_t cpu_hz, uint64_t now, int year_base,
     t.day   = static_cast<uint8_t>(host.date);
     t.wday  = static_cast<uint8_t>(host.wday);
     t.month = static_cast<uint8_t>(host.month);
-    t.year  = static_cast<uint8_t>(year);
+    t.year  = year;
     return Load(cpu_hz, now, t, 0u, 1u);
 }
 

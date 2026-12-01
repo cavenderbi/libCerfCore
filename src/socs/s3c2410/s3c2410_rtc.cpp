@@ -6,6 +6,7 @@
 #include "../../core/tick_scale.h"
 #include "../../execution/guest_cycle_clock.h"
 #include "../../peripherals/peripheral_dispatcher.h"
+#include "../../peripherals/rtc/rtc_host_sync.h"
 #include <cerfcore/host/guest_deep_sleep.h>
 #include "../../execution/engine_bridge.h"
 #include <cerfcore/boards/board_context.h>
@@ -73,7 +74,9 @@ public:
         const OscillatorTicks::Reading now = osc_.Sample();
         total_seen_ = now.total;
         park_seen_  = now.park;
-        cal_.SeedFromHost();
+        BcdCalendar::HostDate host;
+        uint32_t              year = 0;
+        if (emu_.Get<RtcHostSync>().HostTime(host, year)) cal_.Load(host, year);
         GuestCycleClock& clk = emu_.Get<GuestCycleClock>();
         tick_ev_  = clk.Add([this] { OnTick(); });
         alarm_ev_ = clk.Add([this] { OnAlarmCompare(); });
@@ -101,6 +104,8 @@ public:
         emu_.Get<GuestCpuReset>().RegisterResetListener([this](ResetLineKind) {
             OnResetLine();
         });
+        emu_.Get<RtcHostSync>().RegisterTarget(
+            [this](const BcdCalendar::HostDate& synced, uint32_t rtc_year) { TakeHostTime(synced, rtc_year); });
         emu_.Get<PeripheralDispatcher>().Register(this);
     }
 
@@ -257,6 +262,12 @@ private:
         ArmNextAlarm();
     }
 
+    void TakeHostTime(const BcdCalendar::HostDate& host, uint32_t year) {
+        Advance();
+        cal_.Load(host, year);
+        RearmAlarm();
+    }
+
     void ArmNextAlarm() {
         const uint64_t secs = alarm_.Enabled() ? alarm_.SecondsTo(cal_) : 0u;
         alarm_armed_ = secs != 0u;
@@ -397,6 +408,7 @@ void S3C2410Rtc::WriteWord(uint32_t addr, uint32_t value) {
             if ((rtccon_ & kRtcConRtcEn) != 0u) {
                 SetField(off, value);
                 RearmAlarm();
+                emu_.Get<RtcHostSync>().GuestSetTime();
             }
             return;
         default:

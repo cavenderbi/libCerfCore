@@ -78,6 +78,7 @@ void Pxa255Rtc::OnReady() {
     });
     emu_.Get<PeripheralDispatcher>().Register(this);
     rtc_.Rearm();
+    rtc_.JoinHostSync();
 }
 
 void Pxa255Rtc::SaveState(StateWriter& w) { rtc_.Save(w); }

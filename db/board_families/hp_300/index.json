@@ -3,6 +3,7 @@
   "soc_id": "sh7707",
   "device_year": 1997,
   "board_config": {
+    "rtc_host_sync": { "default": "on", "values": ["on", "off"] },
     "ram_v2": {
       "default": "hp_300_ram_4mb",
       "values": ["hp_300_ram_2mb", "hp_300_ram_4mb", "hp_300_ram_8mb", "hp_300_ram_16mb"]

@@ -48,6 +48,7 @@ void Sa11xxRtc::OnReady() {
     });
     emu_.Get<PeripheralDispatcher>().Register(this);
     rtc_.Rearm();
+    rtc_.JoinHostSync();
 }
 
 void Sa11xxRtc::SaveState(StateWriter& w) { rtc_.Save(w); }

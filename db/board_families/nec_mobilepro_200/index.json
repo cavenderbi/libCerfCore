@@ -3,6 +3,8 @@
   "soc_id": "vr4101",
   "device_year": 1996,
   "board_config": {
+    "rtc_host_sync": { "default": "on", "values": ["on", "off"] },
+    "rtc_start_year": { "default": "1850", "values": ["1850", "1900", "1901", "1950", "1970", "2003", "2010"] },
     "ram_v2": {
       "default": "nec_mobilepro_200_ram_2mb",
       "values": ["nec_mobilepro_200_ram_2mb", "nec_mobilepro_200_ram_4mb"]

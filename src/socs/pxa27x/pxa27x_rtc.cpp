@@ -8,6 +8,7 @@
 #include <cerfcore/core/fatal.h>
 #include <cerfcore/host/guest_deep_sleep.h>
 #include "../../peripherals/peripheral_dispatcher.h"
+#include "../../peripherals/rtc/rtc_host_sync.h"
 #include <cerfcore/state/state_stream.h>
 #include <cerfcore/socs/guest_cpu_reset.h>
 #include "../intel_rtc_counter.h"
@@ -124,6 +125,8 @@ public:
         });
         emu_.Get<PeripheralDispatcher>().Register(this);
         rtc_.Rearm();
+        emu_.Get<RtcHostSync>().RegisterTarget(
+            [this](const BcdCalendar::HostDate& host, uint32_t) { TakeHostTime(host); });
     }
 
     uint32_t MmioBase() const override { return 0x40900000u; }
@@ -191,8 +194,7 @@ private:
        (page 21-25) Reset: YEAR 2000, MONTH 1, DOM 1. */
     void ResetWristwatch() {
         rtc_.Advance();
-        using namespace std::chrono;
-        SetWristwatch(sys_seconds{sys_days{January / 1 / 2000}}.time_since_epoch().count());
+        SetWristwatch(BcdCalendar::EpochSeconds(2000u, 1u, 1u, 0u, 0u, 0u));
         SetDayFields(7u, 1u, 1u);
         rycr_shadow_  = 0u;
         rycr_pending_ = false;
@@ -220,6 +222,7 @@ private:
     uint32_t ReadRycr() const;
     void     WriteRdcr(uint32_t rdcr);
     void     LandWristwatch(uint32_t rdcr, uint32_t rycr);
+    void     TakeHostTime(const BcdCalendar::HostDate& host);
     void     WriteRtsr(uint32_t value);
 
     IntelRtcCounter rtc_{emu_, kTraits, [this] { OnStatus(); }};
@@ -272,6 +275,7 @@ void Pxa27xRtc::WriteRdcr(uint32_t rdcr) {
     const uint32_t shadow = rycr_pending_ ? (kRycrFromShadow | rycr_shadow_) : 0u;
     rycr_pending_ = false;
     rtc_.WriteExt(rdcr, shadow);
+    emu_.Get<RtcHostSync>().GuestSetTime();
 }
 
 /* §21.4.2.3.1 (page 21-8): "Write the RDCR with new data-the RYCR (with current data) and
@@ -280,13 +284,19 @@ void Pxa27xRtc::LandWristwatch(uint32_t rdcr, uint32_t shadow) {
     using namespace std::chrono;
     const uint32_t       rycr = (shadow & kRycrFromShadow) != 0u ? (shadow & kRycrMask) : ReadRycr();
     const year_month_day ymd  = DateOf(rycr);
-    const sys_seconds t = sys_seconds{sys_days{ymd}} +
-                          hours{static_cast<int>((rdcr >> 12) & 0x1Fu)} +
-                          minutes{static_cast<int>((rdcr >> 6) & 0x3Fu)} +
-                          seconds{static_cast<int>(rdcr & 0x3Fu)};
     CountWristwatchMatches();
-    SetWristwatch(t.time_since_epoch().count());
+    SetWristwatch(BcdCalendar::EpochSeconds(static_cast<uint32_t>(int{ymd.year()}), unsigned{ymd.month()},
+                                            unsigned{ymd.day()}, (rdcr >> 12) & 0x1Fu, (rdcr >> 6) & 0x3Fu,
+                                            rdcr & 0x3Fu));
     SetDayFields((rdcr >> 17) & 0x7u, (rdcr >> 20) & 0x7u, unsigned{ymd.day()});
+}
+
+void Pxa27xRtc::TakeHostTime(const BcdCalendar::HostDate& host) {
+    rtc_.Advance();
+    CountWristwatchMatches();
+    SetWristwatch(BcdCalendar::EpochSeconds(host.year, host.month, host.date, host.hour, host.min, host.sec));
+    SetDayFields(host.wday + 1u, WomOfDay(host.date), host.date);
+    rtc_.Rearm();
 }
 
 /* Table 21-7: AL / HZ clear by writing ones, ALE / HZE are read/write. */

@@ -6,6 +6,7 @@
 #include <cerfcore/host/guest_deep_sleep.h>
 #include "../../execution/guest_cycle_clock.h"
 #include "../../peripherals/peripheral_dispatcher.h"
+#include "../../peripherals/rtc/rtc_host_sync.h"
 #include <cerfcore/state/state_stream.h>
 #include <cerfcore/socs/guest_cpu_reset.h>
 #include "../irq_controller.h"
@@ -69,6 +70,8 @@ public:
             if (kind == ResetLineKind::Rtc) PowerOnReset();
         });
         emu_.Get<PeripheralDispatcher>().Register(this);
+        host_sync_ = emu_.Get<RtcHostSync>().RegisterCounterTarget(
+            kCountMax >> kFractionBits, [this](uint64_t seconds) { TakeHostSeconds(seconds); });
     }
 
     uint32_t MmioBase() const override { return kBase; }
@@ -117,6 +120,7 @@ public:
         }
         Land(off, value);
         Update();
+        if (host_sync_ && (off == kOffLpscmr || off == kOffLpsclr)) emu_.Get<RtcHostSync>().GuestSetTime();
     }
 
     void SaveState(StateWriter& w) override {
@@ -156,6 +160,12 @@ private:
         alp_   = false;
         clock_->Disarm(event_);
         DriveIrq();
+    }
+
+    void TakeHostSeconds(uint64_t seconds) {
+        CatchUp();
+        SetCountAt(ckil_.Now(), seconds << kFractionBits);
+        Update();
     }
 
     bool Running() const { return (lpcr_ & kLpcrEnLp) != 0u; }
@@ -247,6 +257,7 @@ private:
     uint32_t                         lpcr_         = 0u;
     uint32_t                         lpsar_        = 0u;
     bool                             alp_          = false;
+    bool                             host_sync_    = false;
 };
 
 }

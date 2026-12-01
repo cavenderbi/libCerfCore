@@ -105,16 +105,17 @@ void GuestDeepSleep::RefreshParkWakeDue() {
 }
 
 void GuestDeepSleep::PollPark() {
-    int64_t due  = kNoParkWake;
     int64_t span = 0;
     {
         std::lock_guard<std::mutex> lk(span_mtx_);
-        if (sleep_entry_ns_ != 0) {
-            due  = park_due_ns_;
-            span = slept_ns_ + (HostSteadyNanos() - sleep_entry_ns_);
-        }
+        if (sleep_entry_ns_ != 0) span = slept_ns_ + (HostSteadyNanos() - sleep_entry_ns_);
     }
     park_clocks_.Call();
+    int64_t due = kNoParkWake;
+    {
+        std::lock_guard<std::mutex> lk(span_mtx_);
+        if (sleep_entry_ns_ != 0) due = park_due_ns_;
+    }
     bool wake = false;
     {
         std::lock_guard<std::mutex> lk(resume_mtx_);

@@ -3,6 +3,7 @@
   "soc_id": "hd6417096",
   "device_year": 1996,
   "board_config": {
+    "rtc_host_sync": { "default": "on", "values": ["on", "off"] },
     "ram_v2": {
       "default": "casio_cassiopeia_a10_ram_4mb",
       "values": [

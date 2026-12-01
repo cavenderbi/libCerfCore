@@ -13,6 +13,9 @@ class ConfigMutableFields : public Service {
 public:
     using Service::Service;
 
+    void LoadBoardConfig(const nlohmann::json& board, bool live,
+                         std::map<std::string, BoardConfigEntry, std::less<>>& out, const std::string& path);
+    void LoadBoardFields(const nlohmann::json& board, LiveDeviceSettings& live, const std::string& path);
     void LoadScreenFields(const nlohmann::json& board, LiveDeviceSettings& live, const std::string& path);
     void LoadShareFolder(const nlohmann::json& ga, LiveDeviceSettings& live, const std::string& path);
     void LoadShareFolderMountPoint(const nlohmann::json& ga, LiveDeviceSettings& live, const std::string& path);

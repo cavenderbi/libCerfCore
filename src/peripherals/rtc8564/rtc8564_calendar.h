@@ -47,7 +47,7 @@ public:
     static bool Parse(const Rtc8564Regs::File& regs, Time& out);
 
     bool Load(uint64_t cpu_hz, uint64_t now, const Time& t, uint64_t phase, uint64_t den);
-    bool SeedFromHost(uint64_t cpu_hz, uint64_t now, int year_base, int& host_year);
+    bool LoadHost(uint64_t cpu_hz, uint64_t now, uint8_t year, const HostDate& host);
     bool Rescale(uint64_t now, uint64_t cpu_hz, Rtc8564Regs::File& regs);
     void SaveState(StateWriter& w, uint64_t now, bool stopped) const;
     void RestoreState(StateReader& r, uint64_t cpu_hz, uint64_t now);

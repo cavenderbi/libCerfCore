@@ -69,7 +69,7 @@ public:
     };
 
     void Load(uint64_t hundredth, const Time& t);
-    void SeedFromHost(uint64_t hundredth);
+    void LoadHost(uint64_t hundredth, const HostDate& host, uint32_t rtc_year);
 
     Advanced Advance(uint64_t hundredth);
     uint64_t NextAlarmCheck();

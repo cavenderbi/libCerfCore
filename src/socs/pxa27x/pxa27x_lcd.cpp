@@ -56,7 +56,7 @@ constexpr uint32_t kLccr3BppShift = 24u;
 constexpr uint32_t kLccr3BppMask  = 0x7u << kLccr3BppShift;
 constexpr uint32_t kLccr3ApiMask  = 0xFu << 16;
 constexpr uint32_t kLccr3PcdMask  = 0xFFu;
-constexpr uint32_t kLccr3Timing   = kLccr3ApiMask | kLccr3PcdMask | kLccr3Dpc;
+constexpr uint32_t kLccr3Fixed    = kLccr3ApiMask | kLccr3Dpc;
 
 /* Intel PXA27x Developer's Manual 280000-001 Table 7-44. */
 constexpr uint32_t kLccr4Pcddiv = 1u << 31;
@@ -337,7 +337,7 @@ void Pxa27xLcd::RequireStableTimingLocked(uint32_t off, uint32_t value) const {
     switch (off) {
     case kLccr1: mask = 0xFFFFFFFFu;  break;
     case kLccr2: mask = 0xFFFFFFFFu;  break;
-    case kLccr3: mask = kLccr3Timing; break;
+    case kLccr3: mask = kLccr3Fixed; break;
     case kLccr4: mask = kLccr4Pcddiv; break;
     default: return;
     }
@@ -397,6 +397,8 @@ void Pxa27xLcd::WriteRegLocked(uint32_t off, uint32_t value, uint64_t now) {
         return;
     }
     RequireStableTimingLocked(off, value);
+    const bool pixel_clock = off == kLccr3 && (lccr_[0] & kLccr0Enb) != 0u &&
+                             ((lccr_[3] ^ value) & kLccr3PcdMask) != 0u;
     switch (off) {
     case kLccr0: WriteLccr0Locked(value, now); return;
     case kLcsr0: lcsr0_ &= ~(value & kLcsr0StickyMask); return;
@@ -408,6 +410,11 @@ void Pxa27xLcd::WriteRegLocked(uint32_t off, uint32_t value, uint64_t now) {
     default: break;
     }
     *RegSlotLocked(off) = value;
+    if (!pixel_clock) return;
+    if (const char* why = UnmodelledScanLocked()) {
+        emu_.Get<Fatal>().Die("Pxa27xLcd: LCCR3 0x%08X LCCR4 0x%08X runs %s", lccr_[3], lccr_[4], why);
+    }
+    RescaleScanLocked(now);
 }
 
 uint32_t Pxa27xLcd::ReadWord(uint32_t addr) {

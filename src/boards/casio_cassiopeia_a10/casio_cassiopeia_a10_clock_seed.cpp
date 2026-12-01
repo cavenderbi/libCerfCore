@@ -26,8 +26,7 @@ public:
         return emu_.Get<BoardContext>().GetBoardFamilyId() == BoardFamilyId::CasioCassiopeiaA10;
     }
 
-    uint64_t PowerOnSeconds() override {
-        const BcdCalendar::HostDate host = BcdCalendar::HostNow();
+    uint64_t SecondsAt(const BcdCalendar::HostDate& host) override {
         return DayNumber(host.year, host.month, host.date) * kSecondsPerDay + host.hour * kSecondsPerHour +
                host.min * kSecondsPerMin + host.sec;
     }

@@ -9,6 +9,7 @@
 #include "../../socs/oscillator_ticks.h"
 #include <cerfcore/state/state_stream.h>
 #include "../peripheral_dispatcher.h"
+#include "../rtc/rtc_host_sync.h"
 #include "ds1386_clock.h"
 #include "ds1386_wiring.h"
 
@@ -64,13 +65,17 @@ public:
         event_  = clock_->Add([this] { OnEvent(); });
         osc_.Attach(kOscHz, 1u);
         osc_.SetCounting(Running());
-        cal_.SeedFromHost(0u);
+        BcdCalendar::HostDate host;
+        uint32_t              year = 0;
+        if (emu_.Get<RtcHostSync>().HostTime(host, year)) cal_.LoadHost(0u, host, year);
         ext_ = cal_.Format();
         clock_->RegisterRateListener([this] {
             osc_.Rescale();
             Arm();
         });
         emu_.Get<GuestDeepSleep>().RegisterParkClock([this] { OnEvent(); });
+        emu_.Get<RtcHostSync>().RegisterTarget(
+            [this](const BcdCalendar::HostDate& synced, uint32_t rtc_year) { TakeHostTime(synced, rtc_year); });
         emu_.Get<PeripheralDispatcher>().Register(this);
     }
 
@@ -105,6 +110,12 @@ private:
         Commit(true);
     }
 
+    void TakeHostTime(const BcdCalendar::HostDate& host, uint32_t year) {
+        Evaluate();
+        cal_.LoadHost(Hundredth(), host, year);
+        Commit(false);
+    }
+
     void Evaluate();
     void Latch(uint8_t flag, uint64_t at_hundredth, uint64_t& pulse_end);
     void EndPulse(uint8_t flag, uint64_t& pulse_end, uint64_t now);
@@ -118,6 +129,7 @@ private:
     void WriteHours(uint8_t value);
     void WriteMonth(uint8_t value);
     void WriteCommand(uint8_t value);
+    void WriteControlByte(uint32_t addr, uint32_t off, uint8_t value);
     void RestartWatchdog();
 
     GuestCycleClock*        clock_  = nullptr;
@@ -322,6 +334,7 @@ void Ds1386Rtc::WriteByte(uint32_t addr, uint8_t value) {
         return;
     }
     Evaluate();
+    bool time_set = true;
     switch (off) {
         case Clock::kRegHundredths: WriteCount(off, &Clock::Time::cs, Clock::kCs, value); break;
         case Clock::kRegSeconds:    WriteCount(off, &Clock::Time::sec, Clock::kSec, value); break;
@@ -331,6 +344,17 @@ void Ds1386Rtc::WriteByte(uint32_t addr, uint8_t value) {
         case Clock::kRegDate:       WriteCount(off, &Clock::Time::date, Clock::kDate, value); break;
         case Clock::kRegMonths:     WriteMonth(value); break;
         case Clock::kRegYears:      WriteCount(off, &Clock::Time::year, Clock::kYear, value); break;
+        default:
+            time_set = false;
+            WriteControlByte(addr, off, value);
+            break;
+    }
+    Commit(false);
+    if (time_set) emu_.Get<RtcHostSync>().GuestSetTime();
+}
+
+void Ds1386Rtc::WriteControlByte(uint32_t addr, uint32_t off, uint8_t value) {
+    switch (off) {
         case Clock::kRegMinuteAlarm:
         case Clock::kRegHourAlarm:
         case Clock::kRegDayAlarm:
@@ -345,7 +369,6 @@ void Ds1386Rtc::WriteByte(uint32_t addr, uint8_t value) {
             break;
         default: HaltUnsupportedAccess("WriteByte", addr, value);
     }
-    Commit(false);
 }
 
 void Ds1386Rtc::SaveState(StateWriter& w) {

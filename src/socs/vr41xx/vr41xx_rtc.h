@@ -96,7 +96,8 @@ private:
     void     OnRateChange();
     Vr41xxRtclView RtclViewLocked(int ch, uint64_t now);
     uint16_t RtclCntHalfLocked(int ch, bool high);
-    void     WriteEtimeHalfLocked(uint32_t half, uint16_t value);
+    void     TakeHostSeconds(uint64_t seconds);
+    bool     WriteEtimeHalfLocked(uint32_t half, uint16_t value);
     void     WriteEcmpHalfLocked(uint32_t half, uint16_t value);
     void     WriteRtclHalfLocked(int ch, bool high, uint16_t value);
     void     WriteTclkHalfLocked(bool high, uint16_t value);
@@ -111,6 +112,7 @@ private:
     Vr41xxRtcxTicks         rtcx_{emu_, Vr41xxRtcxDomain::RtcIcuPmu};
     WideTickAnchoredCounter etime_;
 
+    bool     host_sync_    = false;
     uint64_t ecmp_         = 0;
     bool     ecmp_armed_   = false;
     uint64_t ecmp_match_   = 0;
