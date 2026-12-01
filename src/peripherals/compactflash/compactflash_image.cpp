@@ -23,8 +23,7 @@ bool CompactFlashImage::WriteSector(uint64_t lba, const uint8_t* in) {
         return false;
     if (!file_.SeekTo(lba * kSectorBytes))
         return false;
-    uint32_t put = 0;
-    return file_.Write(in, kSectorBytes, put) && put == kSectorBytes;
+    return file_.WriteAll(in, kSectorBytes);
 }
 
 }

@@ -125,8 +125,7 @@ void NorFlashStore::RestoreState(StateReader& r) {
 }
 
 void NorFlashStore::Store(uint32_t offset, const uint8_t* bytes, uint32_t length) {
-    uint32_t done = 0;
-    if (!file_.SeekTo(offset) || !file_.Write(bytes, length, done) || done != length)
+    if (!file_.SeekTo(offset) || !file_.WriteAll(bytes, length))
         emu_.Get<Fatal>().UserError("%s: write of %u bytes at offset 0x%08X to '%s' failed",
                                     kObjectName, length, offset, ImagePath().c_str());
     MarkTx();

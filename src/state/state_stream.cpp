@@ -50,21 +50,13 @@ StateWriter::~StateWriter() {
 
 void StateWriter::WriteRaw(const void* src, size_t n) {
     if (!ok_) return;
-    const auto* p = static_cast<const uint8_t*>(src);
-    while (n > 0) {
-        const uint32_t chunk = n > kIoChunk ? kIoChunk : static_cast<uint32_t>(n);
-        uint32_t wrote = 0;
-        if (!file_.Write(p, chunk, wrote) || wrote != chunk) {
-            const uint32_t gle = host_platform::LastErrorCode();
-            LOG(Caution, "StateWriter: WriteFile failed gle=%u (%u/%u)\n",
-                gle, wrote, chunk);
-            Fail("a write to the state file failed", gle);
-            return;
-        }
-        p              += chunk;
-        n              -= chunk;
-        bytes_written_ += chunk;
+    if (!file_.WriteAll(src, n)) {
+        const uint32_t gle = host_platform::LastErrorCode();
+        LOG(Caution, "StateWriter: write failed gle=%u size=%zu\n", gle, n);
+        Fail("a write to the state file failed", gle);
+        return;
     }
+    bytes_written_ += n;
 }
 
 void StateWriter::WriteTag(uint8_t kind, const char* name, uint64_t size) {
@@ -101,8 +93,7 @@ void StateWriter::PatchAt(uint64_t offset, const void* src, size_t n) {
         Fail("a write to the state file failed", gle);
         return;
     }
-    uint32_t wrote = 0;
-    if (!file_.Write(src, static_cast<uint32_t>(n), wrote) || wrote != n) {
+    if (!file_.WriteAll(src, n)) {
         const uint32_t gle = host_platform::LastErrorCode();
         LOG(Caution, "StateWriter: PatchAt write failed gle=%u\n", gle);
         Fail("a write to the state file failed", gle);

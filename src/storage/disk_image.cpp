@@ -54,8 +54,7 @@ bool DiskImage::WriteSectors(uint64_t lba, uint32_t count, const void* src) {
     const uint64_t off = lba * kSectorSize;
     if (!file_.SeekTo(off)) return false;
     const uint32_t want = count * kSectorSize;
-    uint32_t put = 0;
-    if (!file_.Write(src, want, put) || put != want) {
+    if (!file_.WriteAll(src, want)) {
         uint64_t physical = 0;
         if (file_.Size(physical)) file_bytes_ = physical;
         return false;

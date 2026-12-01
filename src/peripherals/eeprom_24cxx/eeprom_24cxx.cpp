@@ -106,8 +106,7 @@ void Eeprom24cxx::OpenStorage(const std::string& path) {
 }
 
 void Eeprom24cxx::StoreCells(uint16_t first, uint16_t count) {
-    uint32_t done = 0u;
-    if (!file_.SeekTo(first) || !file_.Write(cells_.data() + first, count, done) || done != count) {
+    if (!file_.SeekTo(first) || !file_.WriteAll(cells_.data() + first, count)) {
         emu_.Get<Fatal>().UserError("%s: write to '%s' failed", PartName(), path_.c_str());
     }
 }

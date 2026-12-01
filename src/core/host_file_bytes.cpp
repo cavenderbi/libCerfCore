@@ -4,8 +4,6 @@
 
 #include <cerfcore/platform/host_file.h>
 
-#include <algorithm>
-
 namespace cerfcore {
 
 bool TryReadHostFileBytes(const std::string& path, std::vector<uint8_t>& out) {
@@ -21,14 +19,7 @@ std::vector<uint8_t> ReadHostFileBytes(const std::string& path) {
 HostWriteResult WriteHostFileBytes(const std::string& path, const uint8_t* data, size_t size) {
     host_platform::HostFile file;
     if (!file.Open(path, host_platform::FileMode::kWriteNew)) return HostWriteResult::kOpenFailed;
-    constexpr size_t kChunk = 0x40000000u;
-    while (size != 0) {
-        const uint32_t want = static_cast<uint32_t>(std::min(size, kChunk));
-        uint32_t done = 0;
-        if (!file.Write(data, want, done) || done != want) return HostWriteResult::kWriteFailed;
-        data += done;
-        size -= done;
-    }
+    if (!file.WriteAll(data, size)) return HostWriteResult::kWriteFailed;
     return file.Close() ? HostWriteResult::kOk : HostWriteResult::kWriteFailed;
 }
 

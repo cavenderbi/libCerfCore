@@ -38,6 +38,7 @@ public:
     bool SeekToEnd();
     bool Read(void* dst, uint32_t length, uint32_t& done);
     bool Write(const void* src, uint32_t length, uint32_t& done);
+    bool WriteAll(const void* src, uint64_t length);
     void MarkSparse();
     bool ZeroRange(uint64_t begin, uint64_t end);
 

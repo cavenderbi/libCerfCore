@@ -46,8 +46,7 @@ void SmallPageNandImage::Fill(uint64_t offset, uint32_t length) {
     uint8_t erased[kBlockBytes];
     std::memset(erased, kErased, length);
     Seek(offset);
-    uint32_t done = 0;
-    if (!file_.Write(erased, length, done) || done != length)
+    if (!file_.WriteAll(erased, length))
         emu_.Get<Fatal>().UserError("%s: write to '%s' failed", name_.c_str(), path_.c_str());
 }
 
@@ -61,8 +60,7 @@ void SmallPageNandImage::ReadPage(uint32_t page, uint8_t* dst) {
 
 void SmallPageNandImage::WritePage(uint32_t page, const uint8_t* src) {
     Seek(static_cast<uint64_t>(page) * kPageBytes);
-    uint32_t done = 0;
-    if (!file_.Write(src, kPageBytes, done) || done != kPageBytes)
+    if (!file_.WriteAll(src, kPageBytes))
         emu_.Get<Fatal>().UserError("%s: write of page %u to '%s' failed", name_.c_str(), page,
                                     path_.c_str());
 }
