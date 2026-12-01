@@ -124,7 +124,7 @@ void SerialEndpointPort::PostRestore() {
     lines_known_ = false;
     NotifyControlLines();
     if (endpoint_ != nullptr) endpoint_->PostRestore();
-    else line_.SetModemInputs(false, false, false, false);
+    else if (cradle_) line_.SetModemInputs(false, false, false, false);
 }
 
 }
