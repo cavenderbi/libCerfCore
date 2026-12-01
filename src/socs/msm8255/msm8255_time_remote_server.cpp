@@ -1,3 +1,5 @@
+#include "msm8255_gpt_counter.h"
+#include "msm8255_modem_callbacks.h"
 #include "msm8255_oncrpc_codec.h"
 #include "msm8255_rpc_server.h"
 #include "msm8255_rpc_server_registry.h"
@@ -5,14 +7,17 @@
 
 #include <cerfcore/boards/board_context.h>
 #include "msm8255_id.h"
+#include "../../execution/guest_cycle_clock.h"
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/core/fatal.h>
 #include <cerfcore/core/log.h>
+#include <cerfcore/host/guest_deep_sleep.h>
 #include <cerfcore/socs/guest_cpu_reset.h>
 #include <cerfcore/state/state_stream.h>
 
 #include <array>
 #include <cstdint>
+#include <ctime>
 
 namespace cerfcore {
 
@@ -65,6 +70,24 @@ constexpr uint32_t kCbCallBytes   = kPacmarkBytes + kCallArgsOff + 8u;
 
 constexpr uint32_t kNoArgCallBytes = kPacmarkBytes + kCallArgsOff;
 
+constexpr uint32_t kTimeCbProg      = 0x31000048u;
+constexpr uint32_t kTimeCbVers      = 0x00040005u;
+constexpr uint32_t kTimeCbClientCid = 26u;
+constexpr uint32_t kTimeCbProcEvent = 1u;
+constexpr uint32_t kEventTodChange  = 0u;
+constexpr uint32_t kCbResultNone    = 0u;
+
+constexpr int64_t  kNsPerSecond          = 1000000000;
+constexpr int64_t  kGpsEpochPosixSeconds = 315964800;
+constexpr int64_t  kStampUnitsPerSecond  = 39321600;
+constexpr uint64_t kStampUnitsPerFrame   = 0xC000u;
+constexpr uint32_t kStampFrameShift      = 16u;
+
+int64_t StampUnitsOfNs(int64_t ns) {
+    return ns / kNsPerSecond * kStampUnitsPerSecond +
+           ns % kNsPerSecond * kStampUnitsPerSecond / kNsPerSecond;
+}
+
 class Msm8255TimeRemoteServer : public Msm8255RpcServer {
 public:
     using Msm8255RpcServer::Msm8255RpcServer;
@@ -81,11 +104,16 @@ public:
             genoff_set_.fill(0u);
             genoff_julian_.fill(0u);
         });
+        SetTodToHostUtc(static_cast<int64_t>(std::time(nullptr)));
     }
 
     uint32_t ServerProg() const override { return kTimeProg; }
     uint32_t ServerVers() const override { return kTimeVers; }
     uint32_t ServerCid() const override { return kTimeCid; }
+    bool CallbackClientCid(uint32_t& cid) const override {
+        cid = kTimeCbClientCid;
+        return true;
+    }
     void ReleaseClient(const Msm8255RpcEndpoint& client) override {
         if (Msm8255RpcEndpoint{client_pid_, client_cid_} == client) {
             ClearClient();
@@ -106,8 +134,10 @@ public:
         w.Write<uint32_t>("time_callback_id", callback_id_);
         w.Write<uint32_t>("time_callback_pid", callback_pid_);
         w.Write<uint32_t>("time_callback_cid", callback_cid_);
+        w.Write<uint32_t>("time_callback_self_pid", callback_self_pid_);
         w.WriteBytes("time_genoff_set", genoff_set_.data(), sizeof(genoff_set_));
         w.WriteBytes("time_genoff_julian", genoff_julian_.data(), sizeof(genoff_julian_));
+        w.Write<int64_t>("time_tod_offset_units", tod_offset_units_);
     }
 
     void RestoreState(StateReader& r) override {
@@ -118,16 +148,55 @@ public:
         r.Read("time_callback_id", callback_id_);
         r.Read("time_callback_pid", callback_pid_);
         r.Read("time_callback_cid", callback_cid_);
+        r.Read("time_callback_self_pid", callback_self_pid_);
         r.ReadBytes("time_genoff_set", genoff_set_.data(), sizeof(genoff_set_));
         r.ReadBytes("time_genoff_julian", genoff_julian_.data(), sizeof(genoff_julian_));
+        r.Read("time_tod_offset_units", tod_offset_units_);
     }
 
 private:
+    int64_t ModemNs() {
+        return emu_.Get<GuestCycleClock>().NowNs() + emu_.Get<GuestDeepSleep>().SleptNs();
+    }
+
+    uint64_t TodStamp() {
+        const uint64_t units = static_cast<uint64_t>(tod_offset_units_ + StampUnitsOfNs(ModemNs()));
+        return ((units / kStampUnitsPerFrame) << kStampFrameShift) | (units % kStampUnitsPerFrame);
+    }
+
+    void SetTodToHostUtc(int64_t posix) {
+        if (posix < kGpsEpochPosixSeconds) {
+            LOG(SocModem, "msm8255 time remote server: host time %lld is before the GPS epoch, "
+                "time of day kept\n", static_cast<long long>(posix));
+            return;
+        }
+        const int64_t seconds = posix - kGpsEpochPosixSeconds;
+        tod_offset_units_ = seconds * kStampUnitsPerSecond - StampUnitsOfNs(ModemNs());
+        LOG(SocModem, "msm8255 time remote server: time of day set to %lld s past the GPS epoch\n",
+            static_cast<long long>(seconds));
+        QueueTodChange();
+    }
+
+    void QueueTodChange() {
+        if (callback_registered_ == 0u) return;
+        const uint64_t stamp = TodStamp();
+        const uint32_t tick  = emu_.Get<Msm8255GptCounter>().GptCount();
+        LOG(SocModem, "msm8255 time remote server: time of day stamp 0x%016llX at gpt tick %u\n",
+            static_cast<unsigned long long>(stamp), tick);
+        emu_.Get<Msm8255ModemCallbacks>().Queue(Msm8255ModemCallback{
+            kTimeCbProg, kTimeCbVers, kTimeCbClientCid, kTimeCbProcEvent, callback_self_pid_,
+            Msm8255RpcEndpoint{callback_pid_, callback_cid_},
+            {callback_id_, kEventTodChange, kXdrTrue, kEventTodChange, tick,
+             static_cast<uint32_t>(stamp), static_cast<uint32_t>(stamp >> 32), kMsm8255GptHz},
+            {kCbResultNone}, 0u, 0});
+    }
+
     void ClearCallback() {
         callback_registered_ = 0u;
         callback_id_         = 0u;
         callback_pid_        = 0u;
         callback_cid_        = 0u;
+        callback_self_pid_   = 0u;
     }
 
     void ClearClient() {
@@ -161,8 +230,10 @@ private:
     uint32_t callback_id_         = 0u;
     uint32_t callback_pid_        = 0u;
     uint32_t callback_cid_        = 0u;
+    uint32_t callback_self_pid_   = 0u;
     std::array<uint32_t, kGenoffBaseCount> genoff_set_{};
     std::array<uint32_t, kGenoffBaseCount * kJulianWords> genoff_julian_{};
+    int64_t  tod_offset_units_    = 0;
 };
 
 uint32_t Msm8255TimeRemoteServer::AnswerCall(const uint8_t* payload, uint32_t size,
@@ -273,6 +344,8 @@ uint32_t Msm8255TimeRemoteServer::AnswerRequestCb(
     callback_id_         = cb_id;
     callback_pid_        = peer_pid;
     callback_cid_        = peer_cid;
+    callback_self_pid_   = self_pid;
+    QueueTodChange();
     const uint32_t results[1] = {kErrNone};
     return codec.WriteAcceptedReply(
         Msm8255OncrpcRoute{out_pa, out_cap, self_pid, kTimeCid, peer_pid, peer_cid, call.xid},

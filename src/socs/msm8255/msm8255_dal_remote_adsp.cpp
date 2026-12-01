@@ -8,6 +8,7 @@
 #include <cerfcore/core/byte_order.h>
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/core/fatal.h>
+#include <cerfcore/core/log.h>
 #include <cerfcore/cpu/emulated_memory.h>
 #include <cerfcore/socs/guest_cpu_reset.h>
 #include <cerfcore/state/state_stream.h>
@@ -142,6 +143,7 @@ public:
                 "msm8255 dal remote adsp: command %u for module 0x%08X from processor %u is not modeled",
                 cmd, module, proc);
         }
+        LOG(SocIis, "msm8255 dal remote adsp: command %u for module 0x%08X\n", cmd, module);
         switch (cmd) {
         case kCmdRegisterApp:
             return kMsm8255DalSuccess;

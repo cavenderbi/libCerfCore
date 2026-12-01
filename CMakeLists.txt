@@ -67,6 +67,33 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CERFCORE_SLIRP_LIBRARY MATCHES "\\
         list(APPEND cerfcore_hidden_archives "${cerfcore_archive_name}")
     endforeach()
     list(JOIN cerfcore_hidden_archives ":" cerfcore_hidden_archives)
+elseif(APPLE AND CERFCORE_SLIRP_LIBRARY MATCHES "\\.a$")
+    cerfcore_find_library(CERFCORE_GLIB_LIBRARY glib-2.0)
+    cerfcore_find_library(CERFCORE_INTL_LIBRARY intl)
+    cerfcore_find_library(CERFCORE_PCRE2_LIBRARY pcre2-8)
+    list(APPEND cerfcore_slirp_libraries "${CERFCORE_GLIB_LIBRARY}" "${CERFCORE_INTL_LIBRARY}"
+                                         "${CERFCORE_PCRE2_LIBRARY}" resolv iconv m
+                                         "-framework Foundation" "-framework CoreFoundation"
+                                         "-framework AppKit" "-framework Carbon")
+endif()
+
+find_path(CERFCORE_AVCODEC_INCLUDE_DIR libavcodec/avcodec.h REQUIRED)
+cerfcore_find_library(CERFCORE_AVCODEC_LIBRARY avcodec)
+cerfcore_find_library(CERFCORE_SWRESAMPLE_LIBRARY swresample)
+cerfcore_find_library(CERFCORE_AVUTIL_LIBRARY avutil)
+set(cerfcore_ffmpeg_libraries "${CERFCORE_AVCODEC_LIBRARY}" "${CERFCORE_SWRESAMPLE_LIBRARY}"
+                              "${CERFCORE_AVUTIL_LIBRARY}")
+if(WIN32)
+    list(APPEND cerfcore_ffmpeg_libraries mfuuid ole32 strmiids user32 bcrypt)
+elseif(ANDROID)
+    list(APPEND cerfcore_ffmpeg_libraries m atomic android mediandk)
+elseif(APPLE)
+    list(APPEND cerfcore_ffmpeg_libraries m "-framework AudioToolbox" "-framework VideoToolbox"
+                                          "-framework CoreFoundation" "-framework CoreMedia"
+                                          "-framework CoreVideo" "-framework CoreServices")
+else()
+    find_package(Threads REQUIRED)
+    list(APPEND cerfcore_ffmpeg_libraries Threads::Threads m)
 endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/cerfcore_host_sources.cmake")
@@ -105,7 +132,7 @@ endif()
 add_library(cerfcore STATIC ${cerfcore_sources})
 add_library(cerfcore::cerfcore ALIAS cerfcore)
 target_include_directories(cerfcore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
-                                    PRIVATE "${CERFCORE_SLIRP_INCLUDE_DIR}")
+                                    PRIVATE "${CERFCORE_SLIRP_INCLUDE_DIR}" "${CERFCORE_AVCODEC_INCLUDE_DIR}")
 target_compile_features(cerfcore PUBLIC cxx_std_20)
 if(CERFCORE_DEV_MODE)
     target_compile_definitions(cerfcore PUBLIC CERF_DEV_MODE=1)
@@ -114,7 +141,7 @@ else()
 endif()
 target_link_libraries(cerfcore PUBLIC "$<LINK_LIBRARY:WHOLE_ARCHIVE,cerfengine::cerfengine>"
                                       nlohmann_json::nlohmann_json
-                               PRIVATE ${cerfcore_slirp_libraries})
+                               PRIVATE ${cerfcore_slirp_libraries} ${cerfcore_ffmpeg_libraries})
 if(cerfcore_hidden_archives)
     target_link_options(cerfcore INTERFACE "LINKER:--exclude-libs,${cerfcore_hidden_archives}")
 endif()

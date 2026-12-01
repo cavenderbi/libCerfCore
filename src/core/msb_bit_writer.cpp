@@ -1,5 +1,9 @@
 #include "msb_bit_writer.h"
 
+#include <cerfcore/state/state_stream.h>
+
+#include <string>
+
 namespace cerfcore {
 
 namespace {
@@ -50,5 +54,21 @@ void MsbBitWriter::PutTrailingBits() {
 }
 
 bool MsbBitWriter::Aligned() const { return used_bits_ % kByteBits == 0u; }
+
+void MsbBitWriter::SaveState(StateWriter& w, const char* name) const {
+    const std::string prefix(name);
+    w.Write<uint64_t>((prefix + "_bytes").c_str(), bytes_.size());
+    w.WriteBytes((prefix + "_data").c_str(), bytes_.data(), bytes_.size());
+    w.Write<uint32_t>((prefix + "_used_bits").c_str(), used_bits_);
+}
+
+void MsbBitWriter::RestoreState(StateReader& r, const char* name) {
+    const std::string prefix(name);
+    uint64_t          bytes = 0;
+    r.Read((prefix + "_bytes").c_str(), bytes);
+    bytes_.resize(static_cast<size_t>(bytes));
+    r.ReadBytes((prefix + "_data").c_str(), bytes_.data(), bytes_.size());
+    r.Read((prefix + "_used_bits").c_str(), used_bits_);
+}
 
 }

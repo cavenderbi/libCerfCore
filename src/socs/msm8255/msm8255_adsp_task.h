@@ -11,6 +11,8 @@ class StateWriter;
 struct Msm8255AdspCommand {
     uint32_t              queue = 0;
     std::vector<uint32_t> words;
+
+    uint64_t Field(uint32_t first, uint32_t count) const;
 };
 
 class Msm8255AdspTask {

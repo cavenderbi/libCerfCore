@@ -1,11 +1,16 @@
 #include "msm8255_adsp.h"
+#include "msm8255_adsp_filters.h"
 #include "msm8255_adsp_image.h"
+#include "msm8255_adsp_streams.h"
 #include "msm8255_adsp_task.h"
+#include "msm8255_audio_mixer.h"
+#include "msm8255_reg_fields.h"
 
 #include <cerfcore/boards/board_context.h>
 #include "msm8255_id.h"
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/core/fatal.h>
+#include <cerfcore/core/log.h>
 #include <cerfcore/state/state_stream.h>
 
 #include <algorithm>
@@ -72,8 +77,15 @@ constexpr uint32_t kSoftStepControlMax = 3u;
 
 constexpr uint32_t kCmdCfgObjectParams = 0x0000u;
 constexpr uint32_t kOffObjTarget       = 1u;
+constexpr uint32_t kOffObjStreamId     = 2u;
 constexpr uint32_t kOffObjCfg          = 3u;
+constexpr uint32_t kOffObjType         = 4u;
+constexpr uint32_t kOffObjVolume       = 5u;
+constexpr uint32_t kOffObjPan          = 6u;
 constexpr uint32_t kObjCfgUpdate       = 0x8000u;
+constexpr uint32_t kObjTypeVolumePan   = 0u;
+constexpr uint32_t kObjTypeEqualizer   = 2u;
+constexpr std::array<uint32_t, 11> kObjTypesWithoutModel = {1u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 15u, 16u};
 
 constexpr uint32_t kTargetCopp = 0x0000u;
 constexpr uint32_t kTargetPopp = 0xFFFFu;
@@ -91,10 +103,10 @@ constexpr uint32_t kMsgRoutingAck  = 0x0009u;
 constexpr uint32_t kMsgFlushAck    = 0x000Au;
 constexpr uint32_t kMsgSoftStepAck = 0x000Cu;
 
-constexpr uint32_t kWordBits = 16u;
-constexpr uint32_t kWordMask = 0xFFFFu;
+constexpr uint32_t kCounterWords    = 3u;
+constexpr uint32_t kCounterTopShift = 32u;
 
-constexpr uint32_t kDecoders    = 5u;
+constexpr uint32_t kDecoders    = Msm8255AdspStreams::kCount;
 constexpr uint32_t kParamsWords = kMsm8255AdspMaxCommandWords;
 
 class Msm8255AdspAudpp : public Service, public Msm8255AdspTask {
@@ -106,14 +118,24 @@ public:
         return bd && bd->GetSocId() == SocId::Msm8255;
     }
 
-    void OnReady() override { emu_.Get<Msm8255Adsp>().RegisterTask(this); }
+    void OnReady() override {
+        streams_ = &emu_.Get<Msm8255AdspStreams>();
+        filters_ = &emu_.Get<Msm8255AdspFilters>();
+        mixer_   = &emu_.Get<Msm8255AudioMixer>();
+        emu_.Get<Msm8255Adsp>().RegisterTask(this);
+    }
 
     uint32_t Module() const override { return kMsm8255AdspModuleAudPp; }
 
-    void Reset() override { streams_.fill(Stream{}); }
+    void Reset() override {
+        streams_->Reset();
+        filters_->Reset();
+    }
 
     void Command(const Msm8255AdspCommand& command) override {
         const uint32_t cmd_id = command.words[kOffCmdId];
+        LOG(SocIis, "msm8255 adsp audpp: command 0x%04X on queue %u words %04X %04X %04X %04X %04X\n", cmd_id,
+            command.queue, command.words[1], command.words[2], command.words[3], command.words[4], command.words[5]);
         if (command.queue == kQueueCmd1) {
             switch (cmd_id) {
             case kCmdCfg:          Cfg(command); return;
@@ -140,75 +162,29 @@ public:
     }
 
     void SaveState(StateWriter& w) override {
-        for (const Stream& s : streams_) {
-            w.Write<uint32_t>("audpp_dec_enabled", s.enabled ? 1u : 0u);
-            w.Write<uint32_t>("audpp_dec_type", s.type);
-            w.Write<uint32_t>("audpp_dec_routing", s.routing);
-            w.Write<uint32_t>("audpp_dec_configured", s.configured ? 1u : 0u);
-            w.Write<uint32_t>("audpp_dec_params_length", s.params_length);
-            w.WriteBytes("audpp_dec_params", s.params.data(), s.params.size() * sizeof(uint32_t));
-            w.Write<uint32_t>("audpp_dec_paused", s.paused ? 1u : 0u);
-            w.Write<uint32_t>("audpp_dec_avsync_interval", s.avsync_interval);
-            w.Write<uint64_t>("audpp_dec_samples", s.samples);
-            w.Write<uint64_t>("audpp_dec_bytes", s.bytes);
-        }
+        streams_->SaveState(w);
+        filters_->SaveState(w);
+        mixer_->SaveState(w);
     }
 
     void RestoreState(StateReader& r) override {
-        for (Stream& s : streams_) {
-            uint32_t enabled    = 0;
-            uint32_t configured = 0;
-            uint32_t paused     = 0;
-            r.Read("audpp_dec_enabled", enabled);
-            r.Read("audpp_dec_type", s.type);
-            r.Read("audpp_dec_routing", s.routing);
-            r.Read("audpp_dec_configured", configured);
-            r.Read("audpp_dec_params_length", s.params_length);
-            r.ReadBytes("audpp_dec_params", s.params.data(), s.params.size() * sizeof(uint32_t));
-            r.Read("audpp_dec_paused", paused);
-            r.Read("audpp_dec_avsync_interval", s.avsync_interval);
-            r.Read("audpp_dec_samples", s.samples);
-            r.Read("audpp_dec_bytes", s.bytes);
-            s.enabled    = enabled != 0u;
-            s.configured = configured != 0u;
-            s.paused     = paused != 0u;
-        }
+        streams_->RestoreState(r);
+        filters_->RestoreState(r);
+        mixer_->RestoreState(r);
     }
 
 private:
-    struct Stream {
-        bool     enabled         = false;
-        uint32_t type            = 0;
-        uint32_t routing         = 0;
-        bool     configured      = false;
-        uint32_t params_length   = 0;
-        std::array<uint32_t, kParamsWords> params{};
-        bool     paused          = false;
-        uint32_t avsync_interval = 0;
-        uint64_t samples         = 0;
-        uint64_t bytes           = 0;
-    };
-
     void Post(uint32_t msg_id, const std::vector<uint32_t>& payload) {
         emu_.Get<Msm8255Adsp>().PostMessage(Module(), msg_id, kMsm8255AdspWidth16, payload);
     }
 
-    Stream& EnabledStream(const Msm8255AdspCommand& command, const char* what) {
+    uint32_t EnabledStream(const Msm8255AdspCommand& command, const char* what) {
         const uint32_t stream = command.words[kOffStream];
-        if (stream >= kDecoders || !streams_[stream].enabled) {
+        if (stream >= kDecoders || !streams_->Stream(stream).enabled) {
             emu_.Get<Fatal>().Die("msm8255 adsp audpp: %s for stream %u, which has no enabled decoder, is not modeled",
                                   what, stream);
         }
-        return streams_[stream];
-    }
-
-    static uint64_t Counter48(const Msm8255AdspCommand& command, uint32_t off) {
-        return uint64_t{command.words[off]} | (uint64_t{command.words[off + 1u]} << kWordBits) |
-               (uint64_t{command.words[off + 2u]} << (2u * kWordBits));
-    }
-
-    static uint32_t CounterWord(uint64_t counter, uint32_t word) {
-        return static_cast<uint32_t>(counter >> (word * kWordBits)) & kWordMask;
+        return stream;
     }
 
     void Cfg(const Msm8255AdspCommand& command) {
@@ -233,9 +209,7 @@ private:
                 "msm8255 adsp audpp: AUDPP_CMD_CFG_DEC_TYPE for stream %u with cfg 0x%04X dm_mode 0x%04X is not modeled",
                 stream, cfg, command.words[kOffDecDmMode]);
         }
-        streams_[stream]         = Stream{};
-        streams_[stream].enabled = enable;
-        streams_[stream].type    = enable ? type : 0u;
+        streams_->SetDecoder(stream, enable, type);
         if (!enable) {
             Post(kMsgStatus, {stream, kStatusSleep, kReasonNone});
             return;
@@ -245,40 +219,48 @@ private:
     }
 
     void DecCtrl(const Msm8255AdspCommand& command) {
-        Stream& s = EnabledStream(command, "AUDPP_CMD_DEC_CTRL");
+        const uint32_t stream = EnabledStream(command, "AUDPP_CMD_DEC_CTRL");
         const uint32_t ctrl = command.words[kOffDecCtrl];
         if ((ctrl & kCtrlUpdate) == 0u || (ctrl & ~(kCtrlUpdate | kCtrlPause | kCtrlFlush)) != 0u) {
             emu_.Get<Fatal>().Die("msm8255 adsp audpp: AUDPP_CMD_DEC_CTRL 0x%04X for stream %u is not modeled",
-                                  ctrl, command.words[kOffStream]);
+                                  ctrl, stream);
         }
-        s.paused = (ctrl & kCtrlPause) != 0u;
-        if ((ctrl & kCtrlFlush) != 0u) Post(kMsgFlushAck, {command.words[kOffStream]});
+        streams_->SetPaused(stream, (ctrl & kCtrlPause) != 0u);
+        if ((ctrl & kCtrlFlush) != 0u) {
+            Post(kMsgFlushAck, {stream});
+            streams_->Flush(stream);
+        }
     }
 
     void Avsync(const Msm8255AdspCommand& command) {
-        Stream& s = EnabledStream(command, "AUDPP_CMD_AVSYNC");
-        s.avsync_interval = command.words[kOffAvsyncInterval];
-        s.samples         = Counter48(command, kOffAvsyncSamples);
-        s.bytes           = Counter48(command, kOffAvsyncBytes);
+        const uint32_t stream = EnabledStream(command, "AUDPP_CMD_AVSYNC");
+        streams_->SetAvsync(stream, command.words[kOffAvsyncInterval], command.Field(kOffAvsyncSamples, kCounterWords),
+                            command.Field(kOffAvsyncBytes, kCounterWords));
+    }
+
+    static uint32_t CounterTop(uint64_t counter) {
+        return msm8255_reg_fields::Low(static_cast<uint32_t>(counter >> kCounterTopShift));
     }
 
     void QueryAvsync(const Msm8255AdspCommand& command) {
-        const Stream& s = EnabledStream(command, "AUDPP_CMD_QUERY_AVSYNC");
+        const Msm8255AdspStream& s = streams_->Stream(EnabledStream(command, "AUDPP_CMD_QUERY_AVSYNC"));
         Post(kMsgAvsync, {command.words[kOffStream],
-                          CounterWord(s.samples, 2u), CounterWord(s.samples, 1u), CounterWord(s.samples, 0u),
-                          CounterWord(s.bytes, 2u), CounterWord(s.bytes, 1u), CounterWord(s.bytes, 0u),
+                          CounterTop(s.samples), msm8255_reg_fields::High(static_cast<uint32_t>(s.samples)),
+                          msm8255_reg_fields::Low(static_cast<uint32_t>(s.samples)), CounterTop(s.bytes),
+                          msm8255_reg_fields::High(static_cast<uint32_t>(s.bytes)),
+                          msm8255_reg_fields::Low(static_cast<uint32_t>(s.bytes)),
                           s.params[kOffAdecRate]});
     }
 
     void RoutingMode(const Msm8255AdspCommand& command) {
-        Stream& s = EnabledStream(command, "AUDPP_CMD_ROUTING_MODE");
+        const uint32_t stream = EnabledStream(command, "AUDPP_CMD_ROUTING_MODE");
         const uint32_t mode = command.words[kOffRouteMode];
         if (mode != kRouteModeFtrt && mode != kRouteModeRt) {
             emu_.Get<Fatal>().Die("msm8255 adsp audpp: AUDPP_CMD_ROUTING_MODE %u for object %u is not modeled",
-                                  mode, command.words[kOffStream]);
+                                  mode, stream);
         }
-        s.routing = mode;
-        Post(kMsgRoutingAck, {command.words[kOffStream], mode});
+        streams_->SetRouting(stream, mode);
+        Post(kMsgRoutingAck, {stream, mode});
     }
 
     void MixerGapless(const Msm8255AdspCommand& command) {
@@ -290,17 +272,15 @@ private:
     }
 
     void CfgAdecParams(const Msm8255AdspCommand& command) {
-        Stream& s = EnabledStream(command, "AUDPP_CMD_CFG_ADEC_PARAMS");
+        const uint32_t stream = EnabledStream(command, "AUDPP_CMD_CFG_ADEC_PARAMS");
         const uint32_t length = command.words[kOffAdecLength];
-        if (s.configured || length > kParamsWords || command.words[kOffAdecReserved] != kAdecReserved) {
+        if (streams_->Stream(stream).configured || length > kParamsWords ||
+            command.words[kOffAdecReserved] != kAdecReserved) {
             emu_.Get<Fatal>().Die(
                 "msm8255 adsp audpp: AUDPP_CMD_CFG_ADEC_PARAMS for stream %u (%u words, reserved 0x%04X) is not modeled",
-                command.words[kOffStream], length, command.words[kOffAdecReserved]);
+                stream, length, command.words[kOffAdecReserved]);
         }
-        s.configured    = true;
-        s.params_length = length;
-        s.params.fill(0u);
-        std::copy_n(command.words.begin(), length, s.params.begin());
+        streams_->SetParams(stream, command.words.data(), length);
     }
 
     void SoftStep(const Msm8255AdspCommand& command) {
@@ -324,9 +304,43 @@ private:
                 "msm8255 adsp audpp: AUDPP_CMD_CFG_OBJECT_PARAMS for target 0x%04X with cfg 0x%04X is not modeled",
                 target, command.words[kOffObjCfg]);
         }
+        const uint32_t type = command.words[kOffObjType];
+        if (std::find(kObjTypesWithoutModel.begin(), kObjTypesWithoutModel.end(), type) !=
+            kObjTypesWithoutModel.end()) {
+            LOG(SocIis, "msm8255 adsp audpp: object type %u on target 0x%04X stream %u has no modeled effect\n", type,
+                target, command.words[kOffObjStreamId]);
+            return;
+        }
+        if (type != kObjTypeVolumePan && type != kObjTypeEqualizer) {
+            emu_.Get<Fatal>().Die("msm8255 adsp audpp: object type %u on target 0x%04X is not modeled", type, target);
+        }
+        const uint32_t object = ObjectTarget(command);
+        if (type == kObjTypeEqualizer) {
+            filters_->ConfigureEqualizer(object, command);
+            return;
+        }
+        const uint32_t volume = command.words[kOffObjVolume];
+        const int32_t  pan    = static_cast<int16_t>(command.words[kOffObjPan]);
+        if (object == Msm8255AdspFilters::kCoppTarget) {
+            streams_->SetDeviceGain(volume, pan);
+            return;
+        }
+        streams_->SetGain(object, volume, pan);
     }
 
-    std::array<Stream, kDecoders> streams_{};
+    uint32_t ObjectTarget(const Msm8255AdspCommand& command) {
+        if (command.words[kOffObjTarget] == kTargetCopp) return Msm8255AdspFilters::kCoppTarget;
+        const uint32_t stream = command.words[kOffObjStreamId];
+        if (stream >= kDecoders) {
+            emu_.Get<Fatal>().Die("msm8255 adsp audpp: object type %u for stream %u is not modeled",
+                                  command.words[kOffObjType], stream);
+        }
+        return stream;
+    }
+
+    Msm8255AdspStreams* streams_ = nullptr;
+    Msm8255AdspFilters* filters_ = nullptr;
+    Msm8255AudioMixer*  mixer_   = nullptr;
 };
 
 }

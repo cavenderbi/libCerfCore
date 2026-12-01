@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <initializer_list>
+#include <vector>
 
 namespace cerfcore {
 
@@ -66,9 +67,15 @@ constexpr uint32_t kAgcTxBytes           = 42u;
 constexpr uint32_t kOffCommand = 0u;
 constexpr uint32_t kOffWord1   = 4u;
 
+constexpr uint32_t kOffResultBytes  = 8u;
 constexpr uint32_t kOffResultStatus = 12u;
 
+constexpr uint32_t kAcdbResSuccess = 0x00000000u;
 constexpr uint32_t kAcdbResFailure = 0xFFFFFFFFu;
+
+constexpr uint16_t kVolumeSteps    = 30u;
+constexpr uint32_t kUnityVolume    = 0x2000u;
+constexpr uint32_t kHalfwordBytes  = 2u;
 
 class Msm8255DalRemoteAcdb : public Msm8255DalRemoteDevice {
 public:
@@ -101,11 +108,12 @@ public:
         case kCmdGetVoiceVolMaxStep: return Fail(call, command, kScalarRequest, {kVolMaxStepBytes});
         case kCmdGetDtmfVolMaxStep:  return Fail(call, command, kScalarRequest, {kVolMaxStepBytes});
         case kCmdGetAudioVolLevel:
-            return Fail(call, command, kScalarRequest, {kVolMaxStepBytes, kVolLevelBytes, kAudppVolLevelBytes});
+            return Answer(call, command, kScalarRequest, {kVolMaxStepBytes, kVolLevelBytes, kAudppVolLevelBytes},
+                          {kVolumeSteps});
         case kCmdGetDeviceInfo:      return Fail(call, command, kSelectorRequest, {kDeviceInfoBytes});
         case kCmdGetQdsp5Params:     return Fail(call, command, kSelectorRequest, {kQdsp5ParamsBytes});
         case kCmdGetAudioVolTable:
-            return Fail(call, command, kSelectorRequest, {kVolLevelBytes, kAudppVolLevelBytes});
+            return Answer(call, command, kSelectorRequest, {kVolLevelBytes, kAudppVolLevelBytes}, VolumeTable());
         case kCmdGetLpaParams:       return Fail(call, command, kSelectorRequest, {kLpaParamsBytes});
         case kCmdGetDtmfVolTableA:
         case kCmdGetDtmfVolTableB:   return Fail(call, command, kSelectorRequest, {kDtmfVolTableBytes});
@@ -121,19 +129,48 @@ public:
     }
 
 private:
-    uint32_t Fail(const Msm8255DalRemoteCall& call, uint32_t command, const RequestShape& shape,
-                  std::initializer_list<uint32_t> widths) {
-        auto& mem = emu_.Get<EmulatedMemory>();
+    static std::vector<uint16_t> VolumeTable() {
+        std::vector<uint16_t> table{kVolumeSteps};
+        for (uint32_t step = 1; step <= kVolumeSteps; ++step) {
+            table.push_back(static_cast<uint16_t>(kUnityVolume * step / kVolumeSteps));
+        }
+        return table;
+    }
+
+    uint32_t CheckedTotal(const Msm8255DalRemoteCall& call, uint32_t command, const RequestShape& shape,
+                          std::initializer_list<uint32_t> widths) {
         if (call.in_bytes != shape.bytes) {
             emu_.Get<Fatal>().Die("msm8255 dal remote acdb: command 0x%08X of %u bytes is not modeled", command,
                                   call.in_bytes);
         }
-        const uint32_t total = mem.ReadWord(call.in_pa + shape.off_total);
+        const uint32_t total = emu_.Get<EmulatedMemory>().ReadWord(call.in_pa + shape.off_total);
         if (std::find(widths.begin(), widths.end(), total) == widths.end()) {
             emu_.Get<Fatal>().Die(
                 "msm8255 dal remote acdb: command 0x%08X of %u bytes with a %u-byte buffer is not modeled",
                 command, call.in_bytes, total);
         }
+        return total;
+    }
+
+    uint32_t Answer(const Msm8255DalRemoteCall& call, uint32_t command, const RequestShape& shape,
+                    std::initializer_list<uint32_t> widths, const std::vector<uint16_t>& halfwords) {
+        auto&          mem   = emu_.Get<EmulatedMemory>();
+        const uint32_t total = CheckedTotal(call, command, shape, widths);
+        const uint32_t bytes = static_cast<uint32_t>(halfwords.size()) * kHalfwordBytes;
+        const uint32_t pa    = mem.ReadWord(call.in_pa + shape.off_phys);
+        const uint32_t used  = std::min(bytes, total);
+        for (uint32_t i = 0; i < used / kHalfwordBytes; ++i) mem.WriteHalf(pa + i * kHalfwordBytes, halfwords[i]);
+        LOG(SocModem, "msm8255 dal remote acdb: command 0x%08X, %u bytes at 0x%08X, answered %u bytes\n", command,
+            total, pa, used);
+        mem.WriteWord(call.out_pa + kOffResultBytes, used);
+        mem.WriteWord(call.out_pa + kOffResultStatus, kAcdbResSuccess);
+        return kMsm8255DalSuccess;
+    }
+
+    uint32_t Fail(const Msm8255DalRemoteCall& call, uint32_t command, const RequestShape& shape,
+                  std::initializer_list<uint32_t> widths) {
+        auto&          mem   = emu_.Get<EmulatedMemory>();
+        const uint32_t total = CheckedTotal(call, command, shape, widths);
         LOG(SocModem, "msm8255 dal remote acdb: command 0x%08X, word 1 0x%X, %u bytes at 0x%08X, answered ACDB_RES_FAILURE\n",
             command, mem.ReadWord(call.in_pa + kOffWord1), total, mem.ReadWord(call.in_pa + shape.off_phys));
         mem.WriteWord(call.out_pa + kOffResultStatus, kAcdbResFailure);

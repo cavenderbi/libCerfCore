@@ -3,6 +3,11 @@
   "version-string": "1.0.0",
   "dependencies": [
     "nlohmann-json",
-    "libslirp"
+    "libslirp",
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": ["avcodec", "swresample"]
+    }
   ]
 }

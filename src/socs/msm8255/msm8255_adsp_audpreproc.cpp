@@ -1,6 +1,7 @@
 #include "msm8255_adsp.h"
 #include "msm8255_adsp_image.h"
 #include "msm8255_adsp_task.h"
+#include "msm8255_reg_fields.h"
 #include "msm8255_audrec_control.h"
 
 #include <cerfcore/boards/board_context.h>
@@ -62,8 +63,6 @@ constexpr uint32_t kPreProcTypeIir = 2u;
 constexpr uint32_t kConfigEnabled  = 0xFFFFu;
 constexpr uint32_t kConfigDisabled = 0x0000u;
 
-constexpr uint32_t kHalfBits = 16u;
-constexpr uint32_t kHalfMask = 0xFFFFu;
 
 constexpr uint32_t kMsgCmdCfgDone      = 0x0001u;
 constexpr uint32_t kMsgEncCfgDone      = 0x0003u;
@@ -92,6 +91,7 @@ constexpr uint32_t kCfgDoneUnknownField = 0u;
 
 constexpr uint32_t kOffParamSampleRate = 0u;
 constexpr uint32_t kOffParamStereoMode = 1u;
+constexpr uint32_t kOffParamQuality    = 2u;
 
 constexpr uint32_t kPreProcHalves = kIirHalves;
 
@@ -186,8 +186,8 @@ private:
                                       command.words[0]);
             }
         }
-        const uint32_t cmd_id = command.words[0] & kHalfMask;
-        const uint32_t stream = command.words[0] >> kHalfBits;
+        const uint32_t cmd_id = msm8255_reg_fields::Low(command.words[0]);
+        const uint32_t stream = msm8255_reg_fields::High(command.words[0]);
         if (stream < kStreams) {
             Stream& s = streams_[stream];
             switch (cmd_id) {
@@ -217,7 +217,8 @@ private:
                        std::array<uint32_t, kPreProcHalves>& out) {
         out.fill(0u);
         for (uint32_t i = 0; i < halves; ++i) {
-            out[i] = (command.words[i / 2u] >> (kHalfBits * (i % 2u))) & kHalfMask;
+            const uint32_t word = command.words[i / 2u];
+            out[i] = (i % 2u) ? msm8255_reg_fields::High(word) : msm8255_reg_fields::Low(word);
         }
     }
 
@@ -272,7 +273,8 @@ private:
         auto& recorder = emu_.Get<Msm8255AudrecControl>();
         if (activity == kRecordingOn) {
             recorder.StartRecording(stream, Msm8255AudrecEncoding{s.enc_type, s.params[kOffParamSampleRate],
-                                                                  s.params[kOffParamStereoMode]});
+                                                                  s.params[kOffParamStereoMode],
+                                                                  s.params[kOffParamQuality]});
         } else {
             recorder.StopRecording(stream);
         }

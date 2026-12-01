@@ -10,6 +10,7 @@ struct Msm8255AudrecEncoding {
     uint32_t enc_type       = 0u;
     uint32_t sample_rate_hz = 0u;
     uint32_t stereo_mode    = 0u;
+    uint32_t quality        = 0u;
 };
 
 class Msm8255AudrecControl : public Service {

@@ -1,1 +1,1 @@
-{ "name": "Loudspeaker", "supported": false, "connections": [{ "board_family_ids": ["nokia_sea_ray"] }] }
+{ "name": "Loudspeaker", "supported": true, "connections": [{ "board_family_ids": ["nokia_sea_ray"] }] }

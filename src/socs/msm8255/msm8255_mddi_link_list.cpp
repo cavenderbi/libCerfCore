@@ -1,6 +1,7 @@
 #include "msm8255_mddi_link_list.h"
 
 #include "msm8255_mddi_client.h"
+#include "msm8255_reg_fields.h"
 
 #include <cerfcore/boards/board_context.h>
 #include "msm8255_id.h"
@@ -79,8 +80,7 @@ bool Msm8255MddiLinkList::ShouldRegister() {
 
 uint32_t Msm8255MddiLinkList::ReadUnalignedWord(uint32_t pa) {
     auto& mem = emu_.Get<EmulatedMemory>();
-    return mem.ReadHalf(pa) |
-           (static_cast<uint32_t>(mem.ReadHalf(pa + 2u)) << 16);
+    return msm8255_reg_fields::Join(mem.ReadHalf(pa), mem.ReadHalf(pa + 2u));
 }
 
 void Msm8255MddiLinkList::Execute(uint32_t head_pa,

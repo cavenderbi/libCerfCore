@@ -1,4 +1,4 @@
-#include <cerfcore/peripherals/peripheral_base.h>
+#include "msm8255_gpt_counter.h"
 
 #include <cerfcore/boards/board_context.h>
 #include "msm8255_id.h"
@@ -35,7 +35,6 @@ constexpr uint32_t kDgtClear   = 0x30u;
 constexpr uint32_t kDgtClkCtl  = 0x34u;
 constexpr uint32_t kEnableEn   = 1u;
 constexpr uint32_t kEnableClrOnMatch = 2u;
-constexpr uint32_t kGptHz      = 32768u;
 
 constexpr uint32_t kDgtSrcHz = 12288000u;
 
@@ -48,9 +47,11 @@ constexpr int kDgtVicLine = 0;
 
 const char* ChannelName(int n) { return n == 0 ? "GPT" : "DGT"; }
 
-class Msm8255Timer : public Peripheral {
+class Msm8255Timer : public Msm8255GptCounter {
 public:
-    using Peripheral::Peripheral;
+    using Msm8255GptCounter::Msm8255GptCounter;
+
+    uint32_t GptCount() override { return Count(0, Now()); }
 
     bool ShouldRegister() override {
         return emu_.Get<BoardContext>().GetSocId() == SocId::Msm8255;
@@ -266,7 +267,7 @@ private:
     }
 
     uint64_t TickHz(int n) const {
-        return n == 0 ? kGptHz : kDgtSrcHz / (dgt_clk_ctl_ + 1u);
+        return n == 0 ? kMsm8255GptHz : kDgtSrcHz / (dgt_clk_ctl_ + 1u);
     }
 
     void RequireRatio(int n, bool ok) const {
@@ -425,6 +426,6 @@ private:
 
 }  // namespace
 
-REGISTER_SERVICE(Msm8255Timer);
+REGISTER_SERVICE_AS(Msm8255Timer, Msm8255GptCounter);
 
 }
