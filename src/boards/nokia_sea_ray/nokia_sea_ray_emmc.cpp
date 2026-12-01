@@ -419,6 +419,6 @@ private:
 
 }  // namespace
 
-REGISTER_SERVICE_AS(NokiaSeaRayEmmc, MmcCard);
+REGISTER_SERVICE_AS(NokiaSeaRayEmmc, EmmcCardBase);
 
 }

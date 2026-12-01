@@ -54,10 +54,27 @@ constexpr uint32_t kStatusCmdSent      = 1u << 7;
 constexpr uint32_t kStatusDataEnd      = 1u << 8;
 constexpr uint32_t kStatusDataBlockEnd = 1u << 10;
 constexpr uint32_t kStatusProgDone     = 1u << 23;
+constexpr uint32_t kStatusSdioIntr            = 1u << 22;
+constexpr uint32_t kStatusSdioIntrOperational = 1u << 25;
+constexpr uint32_t kStatusTxActive        = 1u << 12;
+constexpr uint32_t kStatusRxActive        = 1u << 13;
+constexpr uint32_t kStatusTxFifoHalfEmpty = 1u << 14;
+constexpr uint32_t kStatusRxFifoHalfFull  = 1u << 15;
+constexpr uint32_t kStatusTxFifoFull      = 1u << 16;
+constexpr uint32_t kStatusRxFifoFull      = 1u << 17;
+constexpr uint32_t kStatusTxFifoEmpty     = 1u << 18;
+constexpr uint32_t kStatusRxFifoEmpty     = 1u << 19;
+constexpr uint32_t kStatusTxDataAvail     = 1u << 20;
+constexpr uint32_t kStatusRxDataAvail     = 1u << 21;
+constexpr uint32_t kFifoWords             = 16u;
+constexpr uint32_t kStatusFifoFlags =
+    kStatusTxActive | kStatusRxActive | kStatusTxFifoHalfEmpty | kStatusRxFifoHalfFull |
+    kStatusTxFifoFull | kStatusRxFifoFull | kStatusTxFifoEmpty | kStatusRxFifoEmpty |
+    kStatusTxDataAvail | kStatusRxDataAvail;
 
 constexpr uint32_t kStatusLatchable =
     kStatusCmdTimeout | kStatusCmdRespEnd | kStatusCmdSent | kStatusProgDone |
-    kStatusDataEnd | kStatusDataBlockEnd;
+    kStatusDataEnd | kStatusDataBlockEnd | kStatusSdioIntr;
 
 constexpr uint32_t kClearStaticMask =
     (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) |

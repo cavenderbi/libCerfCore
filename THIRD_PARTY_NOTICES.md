@@ -52,3 +52,4 @@
 - **[jornada-72x-emu](https://github.com/Gadgetoid/jornada-72x-emu)** - Phil Howard
 - **[coreboot](https://www.coreboot.org/)**
 - **[FFmpeg](https://ffmpeg.org/)**
+- **[mingw-w64](https://www.mingw-w64.org/)**

@@ -13,6 +13,7 @@
 #include <cerfcore/core/fatal.h>
 #include "../irq_controller.h"
 #include "../../peripherals/mmc/mmc_card.h"
+#include "../../peripherals/mmc/mmc_slots.h"
 #include "../../peripherals/peripheral_dispatcher.h"
 #include <cerfcore/state/state_stream.h>
 #include <cerfcore/socs/guest_cpu_reset.h>
@@ -40,6 +41,8 @@ public:
     void OnReady() override {
         data_path_   = &emu_.Get<DataPath>();
         clock_reset_ = &emu_.Get<Msm8255ClockReset>();
+        slots_       = &emu_.Get<MmcSlots>();
+        slots_->SetInterruptListener(kSlotIndex, [this] { CardInterruptChanged(); });
         emu_.Get<GuestCpuReset>().RegisterResetListener(
             [this](ResetLineKind) { ResetState(); });
         clock_reset_->RegisterListener(kResetClock, [this] { ResetState(); });
@@ -64,7 +67,7 @@ public:
         case kClock:     return Load(clock_);
         case kMask0:     return Load(mask0_);
         case kMask1:     return Load(mask1_);
-        case kStatus:    return Load(status_);
+        case kStatus:    return StatusWord() | data_path_->FifoStatus();
         case kResponse0: return Load(response_[0]);
         case kResponse1: return Load(response_[1]);
         case kResponse2: return Load(response_[2]);
@@ -134,8 +137,8 @@ public:
             }
             break;
         case kClear:
-            if ((value & ~kClearStaticMask) == 0u) {
-                Store(status_, Load(status_) & ~value);
+            if ((value & ~(kClearStaticMask | kStatusFifoFlags)) == 0u) {
+                Store(status_, Load(status_) & ~(value & kClearStaticMask));
                 UpdateIrq();
                 return;
             }
@@ -173,7 +176,10 @@ public:
     }
 
     void PostRestore() override {
-        if (auto* card = CardForSlot()) card->PostRestore();
+        MmcCard* card = CardForSlot();
+        if (card != nullptr) card->PostRestore();
+        card_interrupt_.store(card != nullptr && card->InterruptAsserted(),
+                              std::memory_order_release);
         data_path_->PostRestore();
         UpdateIrq();
     }
@@ -187,11 +193,7 @@ private:
         reg.store(value, std::memory_order_release);
     }
 
-    MmcCard* CardForSlot() {
-        auto* card = emu_.TryGet<MmcCard>();
-        return (card != nullptr && card->SlotIndex() == kSlotIndex) ? card
-                                                                    : nullptr;
-    }
+    MmcCard* CardForSlot() { return slots_->Card(kSlotIndex); }
 
     void LatchStatus(uint32_t event) {
         Store(status_, Load(status_) | event);
@@ -202,8 +204,21 @@ private:
         if (events != 0u) LatchStatus(events);
     }
 
+    uint32_t StatusWord() const {
+        const bool held = card_interrupt_.load(std::memory_order_acquire);
+        return Load(status_) | (held ? kStatusSdioIntr | kStatusSdioIntrOperational : 0u);
+    }
+
+    void CardInterruptChanged() {
+        MmcCard* card = CardForSlot();
+        const bool level = card != nullptr && card->InterruptAsserted();
+        const bool was   = card_interrupt_.exchange(level, std::memory_order_acq_rel);
+        if (level && !was) Store(status_, Load(status_) | kStatusSdioIntr);
+        UpdateIrq();
+    }
+
     void UpdateIrq() {
-        const uint32_t status = Load(status_);
+        const uint32_t status = StatusWord();
         auto& vic = emu_.Get<IrqController>();
         DriveLine(vic, kIrqSource0, (status & Load(mask0_)) != 0u);
         DriveLine(vic, kIrqSource1, (status & Load(mask1_)) != 0u);
@@ -291,6 +306,7 @@ private:
 
     DataPath*             data_path_   = nullptr;
     Msm8255ClockReset*    clock_reset_ = nullptr;
+    MmcSlots*             slots_       = nullptr;
     std::atomic<uint32_t> power_{kUngroundedPowerOn};
     std::atomic<uint32_t> clock_{kUngroundedPowerOn};
     std::atomic<uint32_t> mask0_{kUngroundedPowerOn};
@@ -298,6 +314,7 @@ private:
     std::atomic<uint32_t> argument_{kUngroundedPowerOn};
     std::atomic<uint32_t> status_{0};
     std::atomic<uint32_t> response_[4]{};
+    std::atomic<bool>     card_interrupt_{false};
 };
 
 }  // namespace cerf_msm8255_sdcc_detail

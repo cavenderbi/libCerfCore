@@ -17,6 +17,7 @@ public:
     static constexpr uint32_t kEnableInputCount = 2u;
 
     bool ShouldRegister() override;
+    void OnReady() override;
 
     void SetSupply(bool on);
     void SetEnableInput(uint32_t input, bool high);
@@ -45,7 +46,10 @@ private:
     bool ExecuteConfig(uint16_t opcode, const uint8_t* params, size_t n);
     bool ExecuteHci(uint16_t opcode, const uint8_t* params, size_t n);
     bool ExecuteFm(uint16_t opcode, const uint8_t* params, size_t n);
+    bool ExecuteInquiry(uint16_t opcode, const uint8_t* params, size_t n);
+    void InquiryComplete();
     void CommandComplete(uint16_t opcode, const uint8_t* ret, size_t n);
+    void CommandStatus(uint8_t status, uint16_t opcode);
     void Send(const uint8_t* data, size_t n);
     void RequireHostBaud(uint32_t baud, const char* what);
 

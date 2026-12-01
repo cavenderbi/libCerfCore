@@ -3,6 +3,8 @@
 #include "emmc_register_encoding.h"
 #include "mmc_card.h"
 
+#include <cerfcore/core/service.h>
+
 #include <cstdint>
 #include <span>
 #include <vector>

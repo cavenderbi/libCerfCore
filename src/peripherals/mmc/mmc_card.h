@@ -20,7 +20,7 @@ class MmcCard : public Service {
 public:
     using Service::Service;
 
-    virtual uint32_t SlotIndex() const = 0;
+    void OnReady() override;
 
     virtual MmcCommandResult Command(uint8_t index, uint32_t argument,
                                      uint32_t response[4]) = 0;
@@ -35,9 +35,14 @@ public:
 
     virtual void Reset() = 0;
 
+    virtual bool InterruptAsserted() const { return false; }
+
     virtual void SaveState(StateWriter&) {}
     virtual void RestoreState(StateReader&) {}
     virtual void PostRestore() {}
+
+protected:
+    virtual uint32_t SlotIndex() const = 0;
 };
 
 }

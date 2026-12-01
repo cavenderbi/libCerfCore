@@ -19,6 +19,7 @@ public:
 
     void Reset();
     bool Execute(uint16_t opcode, const uint8_t* params, size_t n, std::vector<uint8_t>& ret);
+    bool EventEnabled(uint64_t event_bit);
 
     void SaveState(StateWriter& w);
     void RestoreState(StateReader& r);

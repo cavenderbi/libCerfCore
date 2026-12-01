@@ -14,6 +14,7 @@
 #include <cerfcore/state/state_stream.h>
 #include <cerfcore/socs/guest_cpu_reset.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -56,14 +57,6 @@ public:
             DriveCrci();
             return;
         }
-        const bool to_host = (value & kDataCtrlDirection) != 0u;
-        if ((value & kDataCtrlDmaEnable) == 0u) {
-            emu_.Get<Fatal>().Die(
-                "Peripheral at 0x%08X: data control 0x%08X starts a %s data "
-                "phase without DMA, and the %s FIFO status bits are not "
-                "modeled", kBase, value, to_host ? "card-to-host" : "host-to-card",
-                to_host ? "receive" : "transmit");
-        }
         if (card == nullptr) {
             emu_.Get<Fatal>().Die(
                 "Peripheral at 0x%08X: data control 0x%08X starts a data phase "
@@ -82,14 +75,27 @@ public:
                 "block over a %u byte transfer that is not a whole number of "
                 "blocks, which is not modeled", kBase, value, block, length);
         }
-        if (!to_host && block % kFifoWordBytes != 0u) {
-            emu_.Get<Fatal>().Die(
-                "Peripheral at 0x%08X: data control 0x%08X sends %u byte blocks, "
-                "which are not whole FIFO words, and that is not modeled",
-                kBase, value, block);
-        }
         data_count_ = length;
         DriveCrci();
+    }
+
+    uint32_t FifoStatus() const {
+        if ((data_ctrl_ & kDataCtrlEnable) == 0u || data_count_ == 0u) {
+            return kStatusRxFifoEmpty | kStatusTxFifoEmpty | kStatusTxFifoHalfEmpty;
+        }
+        if (Sending()) {
+            return kStatusTxActive | kStatusRxFifoEmpty | kStatusTxFifoEmpty |
+                   kStatusTxFifoHalfEmpty;
+        }
+        const uint32_t unread = static_cast<uint32_t>(read_data_.size()) - read_pos_;
+        const uint32_t words  = std::min<uint32_t>(
+            (unread + kFifoWordBytes - 1u) / kFifoWordBytes, kFifoWords);
+        uint32_t status = kStatusRxActive | kStatusTxFifoEmpty | kStatusTxFifoHalfEmpty;
+        if (words == 0u) status |= kStatusRxFifoEmpty;
+        if (words != 0u) status |= kStatusRxDataAvail;
+        if (words >= kFifoWords / 2u) status |= kStatusRxFifoHalfFull;
+        if (words == kFifoWords) status |= kStatusRxFifoFull;
+        return status;
     }
 
     void BindDataPhase(MmcCard& card) {
@@ -127,36 +133,17 @@ public:
     template <typename CardAccess>
     uint32_t ReadFifo(uint32_t& events, CardAccess&& card_for_slot) {
         events = 0u;
-        if (read_pos_ + kFifoWordBytes > read_data_.size()) {
+        if (read_pos_ >= read_data_.size()) {
             emu_.Get<Fatal>().Die(
                 "Peripheral at 0x%08X: fifo read at byte %u passes the %u bytes "
                 "of the data phase in progress",
                 kBase, read_pos_, static_cast<unsigned>(read_data_.size()));
         }
-        const uint32_t v = cerf::le::U32(read_data_.data(), read_pos_);
-        read_pos_ += kFifoWordBytes;
-        if (read_pos_ != read_data_.size()) return v;
-
-        MmcCard* card = card_for_slot();
-        data_count_ -= read_pos_;
-        if (data_count_ != 0u) {
-            card->NextBlock();
-            const std::vector<uint8_t>& next = card->ReadData();
-            if (next.size() != read_data_.size()) {
-                emu_.Get<Fatal>().Die(
-                    "Peripheral at 0x%08X: the card answered the next block "
-                    "with %u bytes where the transfer carries %u byte blocks",
-                    kBase, static_cast<unsigned>(next.size()),
-                    static_cast<unsigned>(read_data_.size()));
-            }
-            read_data_ = next;
-            read_pos_  = 0u;
-            events     = kStatusDataBlockEnd;
-            return v;
+        uint32_t v = 0u;
+        for (uint32_t k = 0; k < kFifoWordBytes && read_pos_ < read_data_.size(); ++k) {
+            v |= static_cast<uint32_t>(read_data_[read_pos_++]) << (8u * k);
+            if (read_pos_ == read_data_.size()) events |= EndReadBlock(card_for_slot());
         }
-        card->EndDataPhase();
-        DriveCrci();
-        events = kStatusDataBlockEnd | kStatusDataEnd;
         return v;
     }
 
@@ -169,13 +156,17 @@ public:
         }
         cerf::le::Append32(send_block_, value);
         const uint32_t block = BlockBytes(data_ctrl_);
-        if (send_block_.size() < block) return 0u;
-        card_for_slot()->ReceiveBlock(send_block_.data(), block);
+        uint32_t events = 0u;
+        while (data_count_ != 0u && send_block_.size() >= block) {
+            card_for_slot()->ReceiveBlock(send_block_.data(), block);
+            send_block_.erase(send_block_.begin(), send_block_.begin() + block);
+            data_count_ -= block;
+            events |= kStatusDataBlockEnd;
+        }
+        if (data_count_ != 0u) return events;
         send_block_.clear();
-        data_count_ -= block;
-        if (data_count_ != 0u) return kStatusDataBlockEnd;
         DriveCrci();
-        return kStatusDataBlockEnd | kStatusDataEnd;
+        return events | kStatusDataEnd;
     }
 
     void SaveState(StateWriter& w) {
@@ -228,6 +219,27 @@ private:
                kDataCtrlEnable;
     }
 
+    uint32_t EndReadBlock(MmcCard* card) {
+        data_count_ -= static_cast<uint32_t>(read_data_.size());
+        if (data_count_ == 0u) {
+            card->EndDataPhase();
+            DriveCrci();
+            return kStatusDataBlockEnd | kStatusDataEnd;
+        }
+        card->NextBlock();
+        const std::vector<uint8_t>& next = card->ReadData();
+        if (next.size() != read_data_.size()) {
+            emu_.Get<Fatal>().Die(
+                "Peripheral at 0x%08X: the card answered the next block "
+                "with %u bytes where the transfer carries %u byte blocks",
+                kBase, static_cast<unsigned>(next.size()),
+                static_cast<unsigned>(read_data_.size()));
+        }
+        read_data_ = next;
+        read_pos_  = 0u;
+        return kStatusDataBlockEnd;
+    }
+
     void RequireNoTransferInFlight(const char* cause) {
         if (read_pos_ < read_data_.size()) {
             emu_.Get<Fatal>().Die(
@@ -246,7 +258,8 @@ private:
 
     void DriveCrci() {
         auto& lines = emu_.Get<Msm8255CrciBus>();
-        if (read_pos_ < read_data_.size() || (Sending() && data_count_ != 0u)) {
+        if ((data_ctrl_ & kDataCtrlDmaEnable) != 0u &&
+            (read_pos_ < read_data_.size() || (Sending() && data_count_ != 0u))) {
             lines.Assert(kCrci);
         } else {
             lines.Deassert(kCrci);
@@ -268,21 +281,19 @@ private:
         const uint32_t ctrl   = data_ctrl_;
         const uint32_t block  = BlockBytes(ctrl);
         const bool     armed  = (ctrl & kDataCtrlEnable) != 0u;
-        const bool     dma    = armed && (ctrl & kDataCtrlDmaEnable) != 0u &&
-                                card != nullptr && block != 0u;
+        const bool     active = armed && card != nullptr && block != 0u;
         const bool     to_host   = (ctrl & kDataCtrlDirection) != 0u;
-        const bool     receiving = dma && to_host;
-        const bool     sends     = dma && !to_host && block % kFifoWordBytes == 0u;
+        const bool     receiving = active && to_host;
+        const bool     sends     = active && !to_host;
         const bool     whole     = block != 0u && count % block == 0u;
         bool reachable = count <= kDataLengthMax;
         if (staged != 0u) {
             reachable = reachable && sending == 0u && receiving &&
-                        (pos & 3u) == 0u && pos <= staged && staged == block &&
+                        pos <= staged && staged == block &&
                         whole && (pos < staged ? count >= block : count == 0u);
         } else if (sending != 0u) {
             reachable = reachable && pos == 0u && sends && whole &&
-                        sending % kFifoWordBytes == 0u && sending < block &&
-                        count >= block;
+                        sending < block && count >= block;
         } else {
             reachable = reachable && pos == 0u &&
                         (!armed || (receiving && whole && count != 0u) ||

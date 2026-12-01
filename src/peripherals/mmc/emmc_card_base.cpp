@@ -26,6 +26,7 @@ bool IsCardOwnedExtCsdByte(uint32_t offset) {
 }  // namespace
 
 void EmmcCardBase::OnReady() {
+    MmcCard::OnReady();
     power_on_wp_.assign(WpGroupCount(), 0u);
     emu_.Get<GuestCpuReset>().RegisterResetListener(
         [this](ResetLineKind) { Reset(); });

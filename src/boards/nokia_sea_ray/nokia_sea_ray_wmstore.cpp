@@ -1,7 +1,6 @@
 #include "nokia_sea_ray_wmstore.h"
 
 #include "../../peripherals/mmc/emmc_card_base.h"
-#include "../../peripherals/mmc/mmc_card.h"
 #include "../../storage/fat_volume_layout.h"
 #include "nokia_sea_ray_emmc_layout.h"
 #include "nokia_sea_ray_family_id.h"
@@ -32,9 +31,9 @@ bool NokiaSeaRayWmstore::ShouldRegister() {
 }
 
 EmmcCardBase& NokiaSeaRayWmstore::Card() {
-    auto* card = emu_.TryGet<MmcCard>();
+    auto* card = emu_.TryGet<EmmcCardBase>();
     if (!card) emu_.Get<Fatal>().UserError("the board configuration picks an eMMC part that CERF does not model");
-    return static_cast<EmmcCardBase&>(*card);
+    return *card;
 }
 
 std::vector<uint8_t> NokiaSeaRayWmstore::ReadSectors(uint64_t first, uint64_t count) {

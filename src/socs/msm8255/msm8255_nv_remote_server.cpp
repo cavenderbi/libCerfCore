@@ -41,7 +41,7 @@ constexpr uint32_t kArgUnionOff    = kCallArgsOff + 16u;
 constexpr uint32_t kPrlNamOff    = kCallArgsOff;
 constexpr uint32_t kPrlCallBytes = kPacmarkBytes + kCallArgsOff + 4u;
 
-enum class NvUnion : uint8_t { kByte, kTwoBytes, kWords31 };
+enum class NvUnion : uint8_t { kByte, kTwoBytes, kWords31, kOpaque6 };
 
 struct NvItemLayout {
     uint32_t item;
@@ -51,11 +51,14 @@ struct NvItemLayout {
 constexpr NvItemLayout kItemLayouts[] = {
     {74u, NvUnion::kTwoBytes},  {179u, NvUnion::kByte},     {453u, NvUnion::kByte},
     {1302u, NvUnion::kByte},
-    {3461u, NvUnion::kByte},    {5153u, NvUnion::kByte},    {5895u, NvUnion::kByte},
+    {3461u, NvUnion::kByte},    {4678u, NvUnion::kOpaque6}, {5153u, NvUnion::kByte},
+    {5895u, NvUnion::kByte},
     {6857u, NvUnion::kWords31}, {6859u, NvUnion::kWords31}, {6860u, NvUnion::kWords31},
 };
 
 constexpr uint32_t kWords31Count   = 31u;
+constexpr uint32_t kOpaque6Bytes   = 6u;
+constexpr uint32_t kOpaque6Words   = (kOpaque6Bytes + 3u) / 4u;
 constexpr uint32_t kResultHeadWords = 3u;
 constexpr uint32_t kResultMaxWords  = kResultHeadWords + kWords31Count;
 
@@ -64,8 +67,18 @@ uint32_t UnionWords(NvUnion form) {
     case NvUnion::kByte:     return 1u;
     case NvUnion::kTwoBytes: return 2u;
     case NvUnion::kWords31:  return kWords31Count;
+    case NvUnion::kOpaque6:  return kOpaque6Words;
     }
     return 0u;
+}
+
+uint32_t OpaqueWord(const uint8_t* data, uint32_t index) {
+    uint32_t word = 0u;
+    for (uint32_t b = 0; b < 4u; ++b) {
+        const uint32_t at = 4u * index + b;
+        word = (word << 8) | (at < kOpaque6Bytes ? data[at] : 0u);
+    }
+    return word;
 }
 
 const NvItemLayout* FindLayout(uint32_t item) {
@@ -204,8 +217,10 @@ uint32_t Msm8255NvRemoteServer::AnswerRead(uint32_t item, const NvItemLayout* la
     uint32_t results[kResultMaxWords] = {kNvStatusOk, kXdrTrue, item};
     const uint32_t words = UnionWords(layout->form);
     for (uint32_t i = 0; i < words; ++i) {
-        results[kResultHeadWords + i] =
-            layout->form == NvUnion::kWords31 ? cerf::le::U32(data, 4u * i) : data[i];
+        uint32_t word = data[i];
+        if (layout->form == NvUnion::kWords31) word = cerf::le::U32(data, 4u * i);
+        if (layout->form == NvUnion::kOpaque6) word = OpaqueWord(data, i);
+        results[kResultHeadWords + i] = word;
     }
     return codec.WriteAcceptedReply(reply, results, kResultHeadWords + words);
 }
@@ -226,6 +241,10 @@ uint32_t Msm8255NvRemoteServer::AnswerWrite(const Msm8255OncrpcCall& call, uint3
         const uint32_t word = codec.CallWord(call, kArgUnionOff + 4u * i);
         if (layout->form == NvUnion::kWords31) {
             cerf::le::Put32(data + 4u * i, word);
+        } else if (layout->form == NvUnion::kOpaque6) {
+            for (uint32_t b = 0; b < 4u && 4u * i + b < kOpaque6Bytes; ++b) {
+                data[4u * i + b] = static_cast<uint8_t>(word >> (24u - 8u * b));
+            }
         } else {
             if (word > kByteMax) {
                 emu_.Get<Fatal>().Die(

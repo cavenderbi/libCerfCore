@@ -52,6 +52,7 @@ constexpr uint32_t kRsltDone  = 1u << 1;
 constexpr uint32_t kStatusCmdPtrRdy   = 1u << 0;
 constexpr uint32_t kStatusRsltValid   = 1u << 1;
 constexpr uint32_t kStatusRsltCountSh = 29u;
+constexpr uint32_t kStatusCmdCountSh  = 27u;
 
 /* Linux arch/arm/mach-msm include mach dma.h: DMOV_RSLT_CONF_IRQ_EN and
    DMOV_RSLT_CONF_FORCE_FLUSH_RSLT. */
@@ -63,6 +64,7 @@ constexpr uint32_t kRsltConfServed = kRsltConfIrqEn | kRsltConfForceFlushRslt;
 constexpr int kVicLine = 64 + 15;
 
 constexpr uint32_t kRsltFifoDepth = 7u;
+constexpr uint32_t kCmdQueueDepth = 3u;
 
 class Msm8255Dmov : public Peripheral, public Msm8255CrciClient {
 public:
@@ -138,6 +140,8 @@ public:
                     "transfer without it is not modeled", ch);
             }
             PushResultLocked(ch, kRsltValid | kRsltFlush);
+            for (uint32_t i = 0; i < c.queued_count; ++i) PushResultLocked(ch, kRsltValid | kRsltFlush);
+            c.queued_count = 0u;
             return;
         }
         if (reg == kRegCmdPtr) {
@@ -178,6 +182,8 @@ private:
         uint8_t  pad[3]    = {};
         uint32_t crci       = 0u;
         uint32_t await_crci = 0u;
+        uint32_t queued[kCmdQueueDepth - 1u] = {};
+        uint32_t queued_count = 0u;
         Msm8255AdmCursor cursor;
 
         template <typename F>
@@ -191,6 +197,8 @@ private:
             field.Skip(c.pad);
             field("crci", c.crci);
             field("await_crci", c.await_crci);
+            field("queued", c.queued);
+            field("queued_count", c.queued_count);
             field("cursor_list", c.cursor.list);
             field("cursor_cmd", c.cursor.cmd);
             field("cursor_row", c.cursor.row);
@@ -213,8 +221,14 @@ private:
         return known ? ch : kChannelCount;
     }
 
+    static uint32_t AcceptedLocked(const Channel& c) {
+        return (c.in_flight ? 1u : 0u) + c.queued_count;
+    }
+
     uint32_t StatusLocked(uint32_t ch) const {
-        uint32_t v = kStatusCmdPtrRdy;
+        const uint32_t accepted = AcceptedLocked(chans_[ch]);
+        uint32_t v = accepted << kStatusCmdCountSh;
+        if (accepted < kCmdQueueDepth) v |= kStatusCmdPtrRdy;
         if (chans_[ch].count != 0u) {
             v |= kStatusRsltValid;
             v |= chans_[ch].count << kStatusRsltCountSh;
@@ -265,18 +279,29 @@ private:
     }
 
     void StartTransfer(uint32_t ch, uint32_t value) {
+        emu_.Get<Msm8255AdmCommandList>().RequireModeledCmdPtr(value);
+        {
+            std::lock_guard<std::mutex> g(lock_);
+            Channel& c = chans_[ch];
+            if (c.in_flight) {
+                if (AcceptedLocked(c) == kCmdQueueDepth) {
+                    emu_.Get<Fatal>().Die(
+                        "msm8255 dmov: channel %u took a command pointer 0x%08X with "
+                        "CMD_PTR_RDY clear", ch, value);
+                }
+                c.queued[c.queued_count++] = value;
+                return;
+            }
+        }
+        Begin(ch, value);
+    }
+
+    void Begin(uint32_t ch, uint32_t value) {
         auto& list = emu_.Get<Msm8255AdmCommandList>();
-        list.RequireModeledCmdPtr(value);
         const uint32_t         crci   = list.FirstCrci(value);
         const Msm8255AdmCursor cursor = list.Start(value);
         std::lock_guard<std::mutex> g(lock_);
         Channel& c = chans_[ch];
-        if (c.in_flight) {
-            emu_.Get<Fatal>().Die(
-                "msm8255 dmov: channel %u took a command pointer while one was "
-                "still in flight, and the depth this engine queues them to is "
-                "not modeled", ch);
-        }
         c.cmd_ptr   = value;
         c.in_flight = true;
         c.crci      = crci;
@@ -324,20 +349,28 @@ private:
                 crci   = chans_[ch].crci;
             }
             const bool done = emu_.Get<Msm8255AdmCommandList>().Run(cursor, crci);
-            std::lock_guard<std::mutex> g(lock_);
-            Channel& c = chans_[ch];
-            if (!c.in_flight) continue;
-            if (!done) {
-                c.cursor     = cursor;
-                c.await_crci = crci;
-                continue;
+            uint32_t next = 0u;
+            {
+                std::lock_guard<std::mutex> g(lock_);
+                Channel& c = chans_[ch];
+                if (!c.in_flight) continue;
+                if (!done) {
+                    c.cursor     = cursor;
+                    c.await_crci = crci;
+                    continue;
+                }
+                c.in_flight  = false;
+                c.cmd_ptr    = 0u;
+                c.crci       = 0u;
+                c.await_crci = 0u;
+                c.cursor     = Msm8255AdmCursor{};
+                PushResultLocked(ch, kRsltValid | kRsltDone);
+                if (c.queued_count == 0u) continue;
+                next = c.queued[0];
+                for (uint32_t i = 1; i < c.queued_count; ++i) c.queued[i - 1u] = c.queued[i];
+                --c.queued_count;
             }
-            c.in_flight  = false;
-            c.cmd_ptr    = 0u;
-            c.crci       = 0u;
-            c.await_crci = 0u;
-            c.cursor     = Msm8255AdmCursor{};
-            PushResultLocked(ch, kRsltValid | kRsltDone);
+            Begin(ch, next);
         }
     }
 

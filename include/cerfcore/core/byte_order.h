@@ -49,6 +49,12 @@ inline void AppendN(std::vector<uint8_t>& out, uint64_t v, size_t width) {
     PutN(out.data() + at, v, width);
 }
 
+inline std::vector<uint8_t> Bytes32(uint32_t v) {
+    std::vector<uint8_t> out;
+    Append32(out, v);
+    return out;
+}
+
 }
 
 namespace cerf::be {

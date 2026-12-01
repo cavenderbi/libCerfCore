@@ -5,6 +5,7 @@
 #include "broadcom_bcm4329_bluetooth_part_id.h"
 #include "broadcom_bcm4329_fm.h"
 #include "broadcom_bcm4329_hci.h"
+#include "broadcom_bcm4329_inquiry.h"
 #include <cerfcore/core/byte_order.h>
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/core/fatal.h>
@@ -22,13 +23,19 @@ constexpr uint8_t kH4Event   = 0x04u;
 
 constexpr size_t kCommandHeaderBytes = 4u;
 
+constexpr uint8_t kEventInquiryComplete = 0x01u;
 constexpr uint8_t kEventCommandComplete = 0x0Eu;
+constexpr uint8_t kEventCommandStatus   = 0x0Fu;
 constexpr uint8_t kEventVendorSpecific  = 0xFFu;
+
+constexpr uint64_t kMaskInquiryComplete = 0x0000000000000001ull;
 constexpr uint8_t kVendorFmInterrupt    = 0x08u;
 constexpr uint8_t kFmInterruptEvent[4]  = {kH4Event, kEventVendorSpecific, 1u, kVendorFmInterrupt};
 constexpr uint8_t kCommandCredits       = 1u;
 constexpr uint8_t kStatusSuccess        = 0x00u;
 
+constexpr uint16_t kOpInquiry               = 0x0401u;
+constexpr uint16_t kOpInquiryCancel         = 0x0402u;
 constexpr uint16_t kOpReset                 = 0x0C03u;
 constexpr uint16_t kOpReadLocalVersion      = 0x1001u;
 constexpr uint16_t kOpUpdateUartBaudRate    = 0xFC18u;
@@ -75,6 +82,10 @@ bool BroadcomBcm4329::ShouldRegister() {
     return emu_.Get<BoardParts>().Has(PartId::BroadcomBcm4329Bluetooth);
 }
 
+void BroadcomBcm4329::OnReady() {
+    emu_.Get<BroadcomBcm4329Inquiry>().SetCompleteListener([this] { InquiryComplete(); });
+}
+
 void BroadcomBcm4329::SetSupply(bool on) {
     bool was;
     {
@@ -113,6 +124,7 @@ void BroadcomBcm4329::PowerChanged(bool was) {
 }
 
 void BroadcomBcm4329::PowerOffLocked() {
+    emu_.Get<BroadcomBcm4329Inquiry>().Stop();
     minidriver_   = false;
     uart_clock_   = kUartClockDefault;
     baud_         = 0u;
@@ -203,6 +215,7 @@ void BroadcomBcm4329::Execute(uint16_t opcode, const uint8_t* params, size_t n) 
         {
             std::lock_guard<std::mutex> lk(mu_);
             emu_.Get<BroadcomBcm4329Hci>().Reset();
+            emu_.Get<BroadcomBcm4329Inquiry>().Stop();
         }
         CommandComplete(opcode, &ok, 1u);
         return;
@@ -263,8 +276,8 @@ void BroadcomBcm4329::Execute(uint16_t opcode, const uint8_t* params, size_t n) 
         baud_       = kDefaultBaud;
         return;
     }
-    if (!minidriver && (ExecuteHci(opcode, params, n) || ExecuteFm(opcode, params, n) ||
-                        ExecuteConfig(opcode, params, n))) {
+    if (!minidriver && (ExecuteHci(opcode, params, n) || ExecuteInquiry(opcode, params, n) ||
+                        ExecuteFm(opcode, params, n) || ExecuteConfig(opcode, params, n))) {
         return;
     }
     emu_.Get<Fatal>().Die("broadcom bcm4329: hci command 0x%04X with %zu parameter bytes is not modeled%s", opcode,
@@ -276,6 +289,26 @@ bool BroadcomBcm4329::ExecuteHci(uint16_t opcode, const uint8_t* params, size_t 
     if (!emu_.Get<BroadcomBcm4329Hci>().Execute(opcode, params, n, ret)) return false;
     CommandComplete(opcode, ret.data(), ret.size());
     return true;
+}
+
+bool BroadcomBcm4329::ExecuteInquiry(uint16_t opcode, const uint8_t* params, size_t n) {
+    auto& inquiry = emu_.Get<BroadcomBcm4329Inquiry>();
+    if (opcode == kOpInquiry && n == BroadcomBcm4329Inquiry::kParamBytes) {
+        CommandStatus(inquiry.Start(params), opcode);
+        return true;
+    }
+    if (opcode == kOpInquiryCancel && n == 0u) {
+        const uint8_t status = inquiry.Cancel();
+        CommandComplete(opcode, &status, 1u);
+        return true;
+    }
+    return false;
+}
+
+void BroadcomBcm4329::InquiryComplete() {
+    if (!emu_.Get<BroadcomBcm4329Hci>().EventEnabled(kMaskInquiryComplete)) return;
+    const uint8_t event[4] = {kH4Event, kEventInquiryComplete, 1u, kStatusSuccess};
+    Send(event, sizeof(event));
 }
 
 bool BroadcomBcm4329::ExecuteFm(uint16_t opcode, const uint8_t* params, size_t n) {
@@ -336,6 +369,17 @@ void BroadcomBcm4329::CommandComplete(uint16_t opcode, const uint8_t* ret, size_
     Send(event.data(), 6u + n);
 }
 
+void BroadcomBcm4329::CommandStatus(uint8_t status, uint16_t opcode) {
+    const uint8_t event[7] = {kH4Event,
+                              kEventCommandStatus,
+                              4u,
+                              status,
+                              kCommandCredits,
+                              static_cast<uint8_t>(opcode & 0xFFu),
+                              static_cast<uint8_t>(opcode >> 8)};
+    Send(event, sizeof(event));
+}
+
 void BroadcomBcm4329::Send(const uint8_t* data, size_t n) {
     uint32_t baud;
     {
@@ -379,6 +423,7 @@ void BroadcomBcm4329::SaveState(StateWriter& w) {
     w.Write<uint8_t>("bcm4329_afh_assessment", afh_assessment_);
     emu_.Get<BroadcomBcm4329Hci>().SaveState(w);
     emu_.Get<BroadcomBcm4329Fm>().SaveState(w);
+    emu_.Get<BroadcomBcm4329Inquiry>().SaveState(w);
 }
 
 void BroadcomBcm4329::RestoreState(StateReader& r) {
@@ -404,6 +449,7 @@ void BroadcomBcm4329::RestoreState(StateReader& r) {
     r.Read("bcm4329_afh_assessment", afh_assessment_);
     emu_.Get<BroadcomBcm4329Hci>().RestoreState(r);
     emu_.Get<BroadcomBcm4329Fm>().RestoreState(r);
+    emu_.Get<BroadcomBcm4329Inquiry>().RestoreState(r);
 }
 
 }

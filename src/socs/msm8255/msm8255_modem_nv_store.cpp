@@ -32,6 +32,8 @@ constexpr uint16_t kUnindexed       = 0u;
 
 constexpr uint32_t kFactoryTestModeItem = 453u;
 constexpr uint8_t  kFactoryTestModeOff  = 0u;
+constexpr uint32_t kWlanMacAddressItem  = 4678u;
+constexpr uint8_t  kWlanMacAddressStub[] = {0x00u, 0x11u, 0x22u, 0x33u, 0x44u, 0x55u};
 
 constexpr size_t kNoRecord = static_cast<size_t>(-1);
 
@@ -128,10 +130,17 @@ bool Msm8255ModemNvStore::Find(uint32_t item, uint8_t (&data)[kModemNvItemDataBy
         std::memcpy(data, records_.data() + at + kRecordDataOff, kModemNvItemDataBytes);
         return true;
     }
-    if (item != kFactoryTestModeItem) return false;
-    std::memset(data, 0, kModemNvItemDataBytes);
-    data[0] = kFactoryTestModeOff;
-    return true;
+    if (item == kFactoryTestModeItem) {
+        std::memset(data, 0, kModemNvItemDataBytes);
+        data[0] = kFactoryTestModeOff;
+        return true;
+    }
+    if (item == kWlanMacAddressItem) {
+        std::memset(data, 0, kModemNvItemDataBytes);
+        std::memcpy(data, kWlanMacAddressStub, sizeof(kWlanMacAddressStub));
+        return true;
+    }
+    return false;
 }
 
 bool Msm8255ModemNvStore::HoldsAnyIndex(uint32_t item) const {

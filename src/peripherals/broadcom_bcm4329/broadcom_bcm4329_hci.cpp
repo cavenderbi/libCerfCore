@@ -112,6 +112,11 @@ bool BroadcomBcm4329Hci::Execute(uint16_t opcode, const uint8_t* params, size_t 
     return true;
 }
 
+bool BroadcomBcm4329Hci::EventEnabled(uint64_t event_bit) {
+    std::lock_guard<std::mutex> lk(mu_);
+    return (event_mask_ & event_bit) != 0u;
+}
+
 void BroadcomBcm4329Hci::SaveState(StateWriter& w) {
     std::lock_guard<std::mutex> lk(mu_);
     w.Write<uint64_t>("bcm4329_event_mask", event_mask_);
