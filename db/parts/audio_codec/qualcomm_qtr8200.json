@@ -1,1 +1,1 @@
-{ "name": "Qualcomm QTR8200", "supported": false, "connections": [{ "board_family_ids": ["nokia_sea_ray"] }] }
+{ "name": "Qualcomm QTR8200 audio codec", "supported": false, "connections": [{ "board_family_ids": ["nokia_sea_ray"] }] }

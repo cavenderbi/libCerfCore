@@ -1,5 +1,5 @@
 {
-  "name": "Broadcom BCM4329",
+  "name": "Broadcom BCM4329 Bluetooth",
   "supported": false,
   "connections": [{ "board_family_ids": ["nokia_sea_ray"] }]
 }

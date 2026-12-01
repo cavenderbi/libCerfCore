@@ -1,1 +1,11 @@
-{ "name": "Headset jack", "supported": false, "connections": [{ "board_family_ids": ["nokia_sea_ray"] }] }
+{
+  "name": "Headset jack microphone input",
+  "supported": false,
+  "connections": [
+    {
+      "board_family_ids": [
+        "nokia_sea_ray"
+      ]
+    }
+  ]
+}
