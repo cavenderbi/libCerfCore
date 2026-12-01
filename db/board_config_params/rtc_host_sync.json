@@ -1,6 +1,6 @@
 {
   "name": "RTC host sync",
-  "description": "Sets the device clock to the host date and time. While this is on, a time that you set on the device does not stay.",
+  "description": "Sets the device clock to the host time. While this is on, a time that you set on the device does not stay.",
   "live": true,
   "enum_values": [{ "id": "on", "name": "On" }, { "id": "off", "name": "Off" }]
 }

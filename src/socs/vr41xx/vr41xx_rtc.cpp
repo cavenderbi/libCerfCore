@@ -87,7 +87,12 @@ void Vr41xxRtc::OnReady() {
         return due;
     });
     host_sync_ = emu_.Get<RtcHostSync>().RegisterCounterTarget(
-        (kMask48 + 1u) / kEtimeTicksPerSecond, [this](uint64_t seconds) { TakeHostSeconds(seconds); });
+        (kMask48 + 1u) / kEtimeTicksPerSecond,
+        [this] {
+            std::lock_guard<std::mutex> lk(mtx_);
+            return ReadEtimeLocked() / kEtimeTicksPerSecond;
+        },
+        [this](uint64_t seconds) { TakeHostSeconds(seconds); });
 }
 
 void Vr41xxRtc::TakeHostSeconds(uint64_t seconds) {

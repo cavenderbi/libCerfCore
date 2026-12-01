@@ -3,6 +3,10 @@
   "soc_id": "sa1100",
   "device_year": 1998,
   "notes": [],
+  "board_config": {
+    "rtc_host_sync": { "default": "on", "values": ["on", "off"] },
+    "rtc_start_year": { "default": "rom_day", "values": ["rom_day", "1900", "1901", "1950", "1970", "2003", "2010"] }
+  },
   "ga_color_depth": 24,
   "rom_placing_mode": "flat_container"
 }

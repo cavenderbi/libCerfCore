@@ -45,9 +45,13 @@ void IntelRtcCounter::Attach(uint64_t osc_num, uint64_t osc_den) {
 }
 
 void IntelRtcCounter::JoinHostSync() {
-    host_sync_ = emu_.Get<RtcHostSync>().RegisterCounterTarget(kRcnrSpan, [this](uint64_t seconds) {
-        SetCount(static_cast<uint32_t>(seconds));
-    });
+    host_sync_ = emu_.Get<RtcHostSync>().RegisterCounterTarget(
+        kRcnrSpan,
+        [this] {
+            Advance();
+            return uint64_t{core_.rcnr};
+        },
+        [this](uint64_t seconds) { SetCount(static_cast<uint32_t>(seconds)); });
 }
 
 void IntelRtcCounter::CountWritten() {

@@ -41,6 +41,8 @@ private:
     uint64_t RtcSeconds();
     uint64_t TickSeconds();
     void     WriteRtc(uint32_t addr, uint32_t data);
+    void     TakeHostSeconds(uint64_t seconds);
+    uint64_t AlarmTick();
     uint32_t ReadReg(uint32_t addr);
     void     WriteReg(uint32_t addr, uint32_t data);
     bool     AlarmMatches(uint64_t secs) const;
@@ -51,6 +53,7 @@ private:
     void     PowerOff();
     void     PowerOn();
     bool     AlarmTurnOnArmed() const;
+    bool     OffAlarmMatched();
     void     OnAlarm();
     uint32_t Status1();
     void     RearmHz();
@@ -72,6 +75,7 @@ private:
     uint64_t                alarm_tick_       = kNoAlarmTick;
     bool                    on_               = true;
     bool                    wdi_high_         = true;
+    bool                    host_sync_        = false;
     uint64_t                off_alarm_tick_   = kNoAlarmTick;
 };
 

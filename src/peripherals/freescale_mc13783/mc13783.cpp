@@ -8,6 +8,7 @@
 #include <cerfcore/core/log.h>
 #include <cerfcore/host/guest_deep_sleep.h>
 #include "../../execution/guest_cycle_clock.h"
+#include "../rtc/rtc_host_sync.h"
 #include <cerfcore/socs/guest_cpu_reset.h>
 #include <cerfcore/state/state_stream.h>
 
@@ -150,9 +151,7 @@ void Mc13783::OnReady() {
         RearmHz();
     });
     sleep.RegisterPowerOnWake();
-    sleep.RegisterParkWakeSource([this] {
-        return AlarmTurnOnArmed() && clk32k_.Now() >= off_alarm_tick_;
-    });
+    sleep.RegisterParkWakeSource([this] { return AlarmTurnOnArmed() && OffAlarmMatched(); });
     sleep.RegisterParkWakeDue([this] {
         return AlarmTurnOnArmed() ? clk32k_.SleptNsAtTick(off_alarm_tick_)
                                   : GuestDeepSleep::kNoParkWake;
@@ -160,6 +159,9 @@ void Mc13783::OnReady() {
     emu_.Get<GuestCpuReset>().RegisterResetReleaseListener([this] {
         if (!on_) PowerOn();
     });
+    host_sync_ = emu_.Get<RtcHostSync>().RegisterCounterTarget(
+        (uint64_t{kRtcDayMask} + 1u) * kSecondsPerDay, [this] { return RtcSeconds(); },
+        [this](uint64_t seconds) { TakeHostSeconds(seconds); });
 }
 
 /* MC13783 datasheet Table 8 (page 22): On "To stay in this mode, the WDI pin has to be high and remain
@@ -173,7 +175,7 @@ void Mc13783::SetWdi(bool high) {
 
 void Mc13783::PowerOff() {
     on_             = false;
-    off_alarm_tick_ = regs_[kRegRtcAlarm] < kSecondsPerDay ? NextAlarmTick() : kNoAlarmTick;
+    off_alarm_tick_ = AlarmTick();
     LOG(Periph, "[MC13783] WDI low: Off\n");
     emu_.Get<GuestDeepSleep>().Enter();
 }
@@ -184,10 +186,14 @@ bool Mc13783::AlarmTurnOnArmed() const {
     return !on_ && off_alarm_tick_ != kNoAlarmTick && (regs_[kRegMask1] & kMask1Todam) == 0u;
 }
 
+bool Mc13783::OffAlarmMatched() {
+    return off_alarm_tick_ != kNoAlarmTick && clk32k_.Now() >= off_alarm_tick_;
+}
+
 /* MC13783 datasheet Table 8 (page 22): Off "Only the MC13783 core circuitry at VATLAS and the RTC module
    are powered"; UG page 5-4, Cold Start: "The reset signals RESETB and RESETBMCU are kept low." */
 void Mc13783::PowerOn() {
-    const bool matched = off_alarm_tick_ != kNoAlarmTick && clk32k_.Now() >= off_alarm_tick_;
+    const bool matched = OffAlarmMatched();
     for (uint32_t r = 0; r < kRegisterCount; ++r) {
         regs_[r] = (regs_[r] & ~kPowerOnReset[r]) | (kResetDefault[r] & kPowerOnReset[r]);
     }
@@ -263,6 +269,18 @@ void Mc13783::WriteRtc(uint32_t addr, uint32_t data) {
     }
     rtc_offset_secs_ += static_cast<int64_t>(day * kSecondsPerDay + tod) -
                         static_cast<int64_t>(now);
+    if (host_sync_) emu_.Get<RtcHostSync>().GuestSetTime();
+}
+
+void Mc13783::TakeHostSeconds(uint64_t seconds) {
+    LatchDueAlarm();
+    rtc_offset_secs_ += static_cast<int64_t>(seconds) - static_cast<int64_t>(RtcSeconds());
+    if (!on_ && !OffAlarmMatched()) off_alarm_tick_ = AlarmTick();
+    RearmAlarm(clock_->Cycles());
+}
+
+uint64_t Mc13783::AlarmTick() {
+    return regs_[kRegRtcAlarm] < kSecondsPerDay ? NextAlarmTick() : kNoAlarmTick;
 }
 
 /* UG §4.2.2: TODAI when the TOD counter equals TODA and the DAY counter equals DAYA. */
@@ -293,7 +311,7 @@ void Mc13783::RearmAlarm(uint64_t now) {
         clock_->Arm(alarm_event_, now);
         return;
     }
-    alarm_tick_ = regs_[kRegRtcAlarm] < kSecondsPerDay ? NextAlarmTick() : kNoAlarmTick;
+    alarm_tick_ = AlarmTick();
     if (alarm_tick_ == kNoAlarmTick || masked) {
         clock_->Disarm(alarm_event_);
         return;

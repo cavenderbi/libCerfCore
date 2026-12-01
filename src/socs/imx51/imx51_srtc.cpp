@@ -71,7 +71,8 @@ public:
         });
         emu_.Get<PeripheralDispatcher>().Register(this);
         host_sync_ = emu_.Get<RtcHostSync>().RegisterCounterTarget(
-            kCountMax >> kFractionBits, [this](uint64_t seconds) { TakeHostSeconds(seconds); });
+            kCountMax >> kFractionBits, [this] { return Count() >> kFractionBits; },
+            [this](uint64_t seconds) { TakeHostSeconds(seconds); });
     }
 
     uint32_t MmioBase() const override { return kBase; }
