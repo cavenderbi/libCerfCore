@@ -1,5 +1,6 @@
 #include "msm8255_adsp.h"
 #include "msm8255_adsp_filters.h"
+#include "msm8255_adsp_host_pcm.h"
 #include "msm8255_adsp_image.h"
 #include "msm8255_adsp_streams.h"
 #include "msm8255_adsp_task.h"
@@ -58,8 +59,6 @@ constexpr uint32_t kCmdQueryAvsync    = 0x0006u;
 
 constexpr uint32_t kCmdRoutingMode = 0x0007u;
 constexpr uint32_t kOffRouteMode   = 2u;
-constexpr uint32_t kRouteModeFtrt  = 1u;
-constexpr uint32_t kRouteModeRt    = 2u;
 
 constexpr uint32_t kCmdMixerGapless = 0x0009u;
 
@@ -122,6 +121,7 @@ public:
         streams_ = &emu_.Get<Msm8255AdspStreams>();
         filters_ = &emu_.Get<Msm8255AdspFilters>();
         mixer_   = &emu_.Get<Msm8255AudioMixer>();
+        host_pcm_ = &emu_.Get<Msm8255AdspHostPcm>();
         emu_.Get<Msm8255Adsp>().RegisterTask(this);
     }
 
@@ -130,6 +130,7 @@ public:
     void Reset() override {
         streams_->Reset();
         filters_->Reset();
+        host_pcm_->Reset();
     }
 
     void Command(const Msm8255AdspCommand& command) override {
@@ -165,12 +166,14 @@ public:
         streams_->SaveState(w);
         filters_->SaveState(w);
         mixer_->SaveState(w);
+        host_pcm_->SaveState(w);
     }
 
     void RestoreState(StateReader& r) override {
         streams_->RestoreState(r);
         filters_->RestoreState(r);
         mixer_->RestoreState(r);
+        host_pcm_->RestoreState(r);
     }
 
 private:
@@ -255,7 +258,7 @@ private:
     void RoutingMode(const Msm8255AdspCommand& command) {
         const uint32_t stream = EnabledStream(command, "AUDPP_CMD_ROUTING_MODE");
         const uint32_t mode = command.words[kOffRouteMode];
-        if (mode != kRouteModeFtrt && mode != kRouteModeRt) {
+        if (mode != kMsm8255AdspRouteFtrt && mode != kMsm8255AdspRouteRt) {
             emu_.Get<Fatal>().Die("msm8255 adsp audpp: AUDPP_CMD_ROUTING_MODE %u for object %u is not modeled",
                                   mode, stream);
         }
@@ -340,6 +343,7 @@ private:
 
     Msm8255AdspStreams* streams_ = nullptr;
     Msm8255AdspFilters* filters_ = nullptr;
+    Msm8255AdspHostPcm* host_pcm_ = nullptr;
     Msm8255AudioMixer*  mixer_   = nullptr;
 };
 

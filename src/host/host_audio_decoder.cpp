@@ -1,4 +1,5 @@
 #include "host_audio_decoder.h"
+#include "ffmpeg_codec_config.h"
 
 #include <cerfcore/core/log.h>
 
@@ -14,6 +15,8 @@ extern "C" {
 namespace cerfcore {
 
 namespace {
+
+static_assert(HostAudioDecoder::kNoPts == AV_NOPTS_VALUE);
 
 AVCodecID CodecId(HostAudioCodec codec) {
     switch (codec) {
@@ -44,6 +47,8 @@ struct HostAudioDecoder::State {
     int                   swr_rate   = 0;
     int                   swr_format = AV_SAMPLE_FMT_NONE;
     AVChannelLayout       swr_layout{};
+    uint32_t              out_rate     = HostAudioDecoder::kOutRateHz;
+    uint32_t              out_channels = HostAudioDecoder::kOutChannels;
 
     ~State() {
         av_channel_layout_uninit(&swr_layout);
@@ -94,13 +99,7 @@ bool HostAudioDecoder::OpenCodec(uint32_t block_align) {
     s->ctx->block_align = static_cast<int>(block_align);
     s->ctx->bit_rate    = format_.bit_rate;
     av_channel_layout_default(&s->ctx->ch_layout, static_cast<int>(format_.channels));
-    if (!format_.extradata.empty()) {
-        s->ctx->extradata = static_cast<uint8_t*>(av_mallocz(format_.extradata.size() + AV_INPUT_BUFFER_PADDING_SIZE));
-        if (s->ctx->extradata == nullptr) return false;
-        std::memcpy(s->ctx->extradata, format_.extradata.data(), format_.extradata.size());
-        s->ctx->extradata_size = static_cast<int>(format_.extradata.size());
-    }
-    if (avcodec_open2(s->ctx, codec, nullptr) < 0) return false;
+    if (!SetFfmpegCodecConfig(s->ctx, format_.extradata) || avcodec_open2(s->ctx, codec, nullptr) < 0) return false;
     s->codec_id = static_cast<int>(codec->id);
     if (format_.framing == HostAudioFraming::kParser) {
         s->parser = av_parser_init(s->codec_id);
@@ -111,7 +110,8 @@ bool HostAudioDecoder::OpenCodec(uint32_t block_align) {
     return true;
 }
 
-HostAudioDecoder::Result HostAudioDecoder::Decode(const uint8_t* bytes, size_t length, std::vector<int16_t>& out) {
+HostAudioDecoder::Result HostAudioDecoder::Decode(const uint8_t* bytes, size_t length, std::vector<int16_t>& out,
+                                                  int64_t pts, std::vector<HostAudioSpan>* spans) {
     if (state_ == nullptr && !OpenCodec(static_cast<uint32_t>(length))) return Result::kDecoderFailed;
     State& s = *state_;
     switch (format_.framing) {
@@ -120,28 +120,46 @@ HostAudioDecoder::Result HostAudioDecoder::Decode(const uint8_t* bytes, size_t l
             uint8_t* data = nullptr;
             int      size = 0;
             const int used = av_parser_parse2(s.parser, s.ctx, &data, &size, bytes, static_cast<int>(length),
-                                              AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
+                                              pts, AV_NOPTS_VALUE, 0);
             if (used < 0) return Result::kDecoderFailed;
             bytes += used;
             length -= static_cast<size_t>(used);
             if (size > 0) {
-                const Result r = DecodePacket(data, static_cast<size_t>(size), out);
+                const Result r = DecodePacket(data, static_cast<size_t>(size), s.parser->pts, out, spans);
                 if (r != Result::kOk) return r;
             }
         }
         return Result::kOk;
     case HostAudioFraming::kPacketPerBuffer:
         if (format_.block_align_from_first_packet && length != format_.block_align) return Result::kPacketSizeChanged;
-        return DecodePacket(bytes, length, out);
+        return DecodePacket(bytes, length, pts, out, spans);
     case HostAudioFraming::kFixedPackets:
-    case HostAudioFraming::kRateBytePackets:
+    case HostAudioFraming::kRateBytePackets: {
+        const size_t fresh_from = s.pending.size();
         s.pending.insert(s.pending.end(), bytes, bytes + length);
-        return DecodePending(out);
+        return DecodePending(fresh_from, pts, out, spans);
+    }
     }
     return Result::kDecoderFailed;
 }
 
-HostAudioDecoder::Result HostAudioDecoder::DecodePending(std::vector<int16_t>& out) {
+uint32_t HostAudioDecoder::OutputRate() const { return state_ == nullptr ? 0u : state_->out_rate; }
+
+uint32_t HostAudioDecoder::OutputChannels() const { return state_ == nullptr ? 0u : state_->out_channels; }
+
+HostAacExtension HostAudioDecoder::AacExtension() const {
+    if (state_ == nullptr || (state_->codec_id != AV_CODEC_ID_AAC && state_->codec_id != AV_CODEC_ID_AAC_LATM)) {
+        return HostAacExtension::kNone;
+    }
+    switch (state_->ctx->profile) {
+    case AV_PROFILE_AAC_HE:    return HostAacExtension::kSbr;
+    case AV_PROFILE_AAC_HE_V2: return HostAacExtension::kSbrPs;
+    default:                   return HostAacExtension::kNone;
+    }
+}
+
+HostAudioDecoder::Result HostAudioDecoder::DecodePending(size_t fresh_from, int64_t pts, std::vector<int16_t>& out,
+                                                         std::vector<HostAudioSpan>* spans) {
     State& s    = *state_;
     size_t used = 0;
     Result r    = Result::kOk;
@@ -159,14 +177,14 @@ HostAudioDecoder::Result HostAudioDecoder::DecodePending(std::vector<int16_t>& o
             size = left - left % format_.block_align;
         }
         if (size == 0u || left < size) break;
-        r = DecodePacket(s.pending.data() + used, size, out);
+        r = DecodePacket(s.pending.data() + used, size, used == fresh_from ? pts : kNoPts, out, spans);
         used += size;
     }
     s.pending.erase(s.pending.begin(), s.pending.begin() + static_cast<std::ptrdiff_t>(used));
     return r;
 }
 
-HostAudioDecoder::Result HostAudioDecoder::Finish(std::vector<int16_t>& out) {
+HostAudioDecoder::Result HostAudioDecoder::Finish(std::vector<int16_t>& out, std::vector<HostAudioSpan>* spans) {
     if (state_ == nullptr) return Result::kOk;
     State& s = *state_;
     if (s.parser != nullptr) {
@@ -176,14 +194,18 @@ HostAudioDecoder::Result HostAudioDecoder::Finish(std::vector<int16_t>& out) {
             return Result::kDecoderFailed;
         }
         if (size > 0) {
-            const Result r = DecodePacket(data, static_cast<size_t>(size), out);
+            const Result r = DecodePacket(data, static_cast<size_t>(size), s.parser->pts, out, spans);
             if (r != Result::kOk) return r;
         }
     }
     const int rc = avcodec_send_packet(s.ctx, nullptr);
     if (rc < 0 && rc != AVERROR_EOF) return Result::kDecoderFailed;
-    Result r = Drain(out);
-    if (r == Result::kOk && s.swr != nullptr) r = Resample(nullptr, 0, out);
+    Result r = Drain(out, spans);
+    if (r == Result::kOk && s.swr != nullptr) {
+        const size_t before = out.size();
+        r = Resample(nullptr, 0, out);
+        if (spans != nullptr && out.size() > before) spans->push_back({kNoPts, (out.size() - before) / s.out_channels});
+    }
     Flush();
     return r;
 }
@@ -200,10 +222,12 @@ void HostAudioDecoder::Flush() {
     swr_free(&s.swr);
 }
 
-HostAudioDecoder::Result HostAudioDecoder::DecodePacket(const uint8_t* data, size_t size, std::vector<int16_t>& out) {
+HostAudioDecoder::Result HostAudioDecoder::DecodePacket(const uint8_t* data, size_t size, int64_t pts,
+                                                        std::vector<int16_t>& out, std::vector<HostAudioSpan>* spans) {
     State& s = *state_;
     if (av_new_packet(s.packet, static_cast<int>(size)) < 0) return Result::kDecoderFailed;
     std::memcpy(s.packet->data, data, size);
+    s.packet->pts = pts;
     const int rc = avcodec_send_packet(s.ctx, s.packet);
     av_packet_unref(s.packet);
     if (rc == AVERROR_INVALIDDATA) {
@@ -211,10 +235,10 @@ HostAudioDecoder::Result HostAudioDecoder::DecodePacket(const uint8_t* data, siz
             static_cast<int>(s.codec_id), size);
     }
     if (rc < 0 && rc != AVERROR_INVALIDDATA && rc != AVERROR(EAGAIN)) return Result::kDecoderFailed;
-    return Drain(out);
+    return Drain(out, spans);
 }
 
-HostAudioDecoder::Result HostAudioDecoder::Drain(std::vector<int16_t>& out) {
+HostAudioDecoder::Result HostAudioDecoder::Drain(std::vector<int16_t>& out, std::vector<HostAudioSpan>* spans) {
     State& s = *state_;
     for (;;) {
         const int rc = avcodec_receive_frame(s.ctx, s.frame);
@@ -227,22 +251,34 @@ HostAudioDecoder::Result HostAudioDecoder::Drain(std::vector<int16_t>& out) {
         if (s.swr == nullptr || s.frame->sample_rate != s.swr_rate || s.frame->format != s.swr_format ||
             av_channel_layout_compare(&s.frame->ch_layout, &s.swr_layout) != 0) {
             swr_free(&s.swr);
-            AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
-            if (swr_alloc_set_opts2(&s.swr, &stereo, AV_SAMPLE_FMT_S16, static_cast<int>(kOutRateHz),
-                                    &s.frame->ch_layout, static_cast<AVSampleFormat>(s.frame->format),
-                                    s.frame->sample_rate, 0, nullptr) < 0 ||
+            AVChannelLayout target = AV_CHANNEL_LAYOUT_STEREO;
+            int             rate   = static_cast<int>(kOutRateHz);
+            if (format_.native_output) {
+                av_channel_layout_default(&target, s.frame->ch_layout.nb_channels);
+                rate = s.frame->sample_rate;
+            }
+            if (swr_alloc_set_opts2(&s.swr, &target, AV_SAMPLE_FMT_S16, rate, &s.frame->ch_layout,
+                                    static_cast<AVSampleFormat>(s.frame->format), s.frame->sample_rate, 0,
+                                    nullptr) < 0 ||
                 swr_init(s.swr) < 0) {
+                av_channel_layout_uninit(&target);
                 av_frame_unref(s.frame);
                 return Result::kDecoderFailed;
             }
+            s.out_rate     = static_cast<uint32_t>(rate);
+            s.out_channels = static_cast<uint32_t>(target.nb_channels);
+            av_channel_layout_uninit(&target);
             s.swr_rate   = s.frame->sample_rate;
             s.swr_format = s.frame->format;
             av_channel_layout_uninit(&s.swr_layout);
             av_channel_layout_copy(&s.swr_layout, &s.frame->ch_layout);
         }
-        const Result r = Resample(s.frame->extended_data, s.frame->nb_samples, out);
+        const size_t  before = out.size();
+        const int64_t pts    = s.frame->pts;
+        const Result  r      = Resample(s.frame->extended_data, s.frame->nb_samples, out);
         av_frame_unref(s.frame);
         if (r != Result::kOk) return r;
+        if (spans != nullptr && out.size() > before) spans->push_back({pts, (out.size() - before) / s.out_channels});
     }
 }
 
@@ -251,11 +287,11 @@ HostAudioDecoder::Result HostAudioDecoder::Resample(const uint8_t* const* planes
     State&       s    = *state_;
     const int    room = swr_get_out_samples(s.swr, samples);
     const size_t base = out.size();
-    out.resize(base + static_cast<size_t>(room) * kOutChannels);
+    out.resize(base + static_cast<size_t>(room) * s.out_channels);
     uint8_t*  dst = reinterpret_cast<uint8_t*>(out.data() + base);
     const int got = swr_convert(s.swr, &dst, room, const_cast<const uint8_t**>(planes), samples);
     if (got < 0) return Result::kDecoderFailed;
-    out.resize(base + static_cast<size_t>(got) * kOutChannels);
+    out.resize(base + static_cast<size_t>(got) * s.out_channels);
     return Result::kOk;
 }
 

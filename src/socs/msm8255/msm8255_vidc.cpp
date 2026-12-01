@@ -9,7 +9,9 @@
 #include "../irq_controller.h"
 #include <cerfcore/socs/guest_cpu_reset.h>
 #include "msm8255_clock_reset.h"
+#include "msm8255_vidc_decoder.h"
 #include "msm8255_vidc_encoder.h"
+#include "msm8255_vidc_regs.h"
 
 #include <array>
 #include <cstdint>
@@ -17,6 +19,8 @@
 namespace cerfcore {
 
 namespace {
+
+using namespace msm8255_vidc;
 
 constexpr uint32_t kVidcBase = 0xA3B00000u;
 constexpr uint32_t kVidcSize = 0x1000u;
@@ -81,7 +85,6 @@ constexpr uint32_t kRegAllocatedDpb   = 0xED4u;
 
 constexpr uint32_t kIntrBufferFull = 0x002u;
 constexpr uint32_t kIntrDmaDone    = 0x080u;
-constexpr uint32_t kIntrFrameDone  = 0x100u;
 constexpr uint32_t kIntrFlagsMask  = 0x1E2u;
 constexpr uint32_t kFwStatusRunning = 0x02u;
 constexpr uint32_t kStageCounterCpuStarted = 0xE5u;
@@ -94,6 +97,10 @@ constexpr uint32_t kChannelCount  = kMsm8255VidcChannels;
 constexpr uint32_t kNoMetadata      = 0u;
 constexpr uint32_t kMetadataWritten = 1u;
 
+constexpr uint32_t kDecDpbBuffers    = kMsm8255VidcDpbSlots;
+constexpr uint32_t kCmdInitBuffers   = 0x5u;
+constexpr uint32_t kCmdFrameRunReallocate = 0x6u;
+
 constexpr uint32_t kFirmwareParameterRegs[] = {
     0x018u, 0x01Cu, 0x024u, 0x05Cu, 0x100u, 0x118u, 0x11Cu, 0x12Cu,
     0x200u, 0x204u, 0x208u, 0x20Cu, 0x210u, 0x214u, 0x218u, 0x234u,
@@ -102,13 +109,15 @@ constexpr uint32_t kFirmwareParameterRegs[] = {
     0xA08u, 0xA0Cu, 0xA10u, 0xA14u, 0xD04u, 0xD14u, 0xD18u, 0xE00u,
     0xE08u, 0xEA0u, 0xEA4u, 0xEACu, 0xEB0u, 0xEC4u, 0xEC8u, 0xED0u,
     0xED4u,
+    kRegDecEos, kRegDecUnitSize, kRegDecRefBuffer, kRegDecComvBuffer, kRegDecRefBufferZero, kRegDecComvBytes,
+    kRegDecodeOrder, kRegDecDpbCount, kRegDecReleaseMask, kRegDecInputTag, kRegDecFlushRequest,
 };
 
 bool IsFirmwareParameter(uint32_t off) {
     for (uint32_t reg : kFirmwareParameterRegs) {
         if (reg == off) return true;
     }
-    return false;
+    return off >= kRegDecDpbBuffer0 && off < kRegDecDpbBuffer0 + 4u * kDecDpbBuffers;
 }
 
 constexpr uint32_t kRegisterWords = kVidcSize / 4u;
@@ -149,6 +158,21 @@ public:
         case kRegEncHeaderSize:
         case kRegMetadataStatus:
         case kRegFrameType:
+        case kRegImgSizeX:
+        case kRegImgSizeY:
+        case kRegDecYAddress:
+        case kRegDecCAddress:
+        case kRegDecDisplayStatus:
+        case kRegDecInputFrameNum:
+        case kRegDecCropHorizontal:
+        case kRegDecCropVertical:
+        case kRegDecConsumed:
+        case kRegDecProfile:
+        case kRegDecDpbBytes:
+        case kRegDecMinDpb:
+        case kRegDecTagTop:
+        case kRegDecTagBottom:
+        case kRegDecDisplayFrameType:
             return regs_[off / 4u];
         default: break;
         }
@@ -179,6 +203,18 @@ public:
         case kRegFwStart:
             if (value == 0u) {
                 regs_[off / 4u] = 0u;
+                return;
+            }
+            break;
+        case kRegDecPostFilter:
+            if (value <= kPostFilterOn) {
+                regs_[off / 4u] = value;
+                return;
+            }
+            break;
+        case kRegDecErrorControl:
+            if (value == kErrorControlOn) {
+                regs_[off / 4u] = value;
                 return;
             }
             break;
@@ -250,6 +286,7 @@ public:
         w.Write("vidc_open_channels", open_channels_);
         w.Write("vidc_channel_std_sel", channel_std_sel_);
         emu_.Get<Msm8255VidcEncoder>().SaveState(w);
+        emu_.Get<Msm8255VidcDecoder>().SaveState(w);
     }
 
     void RestoreState(StateReader& r) override {
@@ -260,12 +297,15 @@ public:
         r.Read("vidc_open_channels", open_channels_);
         r.Read("vidc_channel_std_sel", channel_std_sel_);
         emu_.Get<Msm8255VidcEncoder>().RestoreState(r);
+        emu_.Get<Msm8255VidcDecoder>().RestoreState(r);
     }
 
     void PostRestore() override { PublishLine(); }
 
 private:
     void RunCommand(uint32_t channel, uint32_t command) {
+        regs_[kRegErrorStatus / 4u]     = 0u;
+        regs_[kRegExtDecodeStatus / 4u] = 0u;
         if (channel < kChannelCount) {
             const uint32_t bit = 1u << channel;
             if (command == kCmdChannelSet && (open_channels_ & bit) == 0u) {
@@ -277,7 +317,12 @@ private:
             if (command == kCmdChannelEnd && (open_channels_ & bit) != 0u) {
                 open_channels_ &= ~bit;
                 emu_.Get<Msm8255VidcEncoder>().EndChannel(channel);
+                emu_.Get<Msm8255VidcDecoder>().EndChannel(channel);
                 Raise(kIntrFrameDone);
+                return;
+            }
+            if ((open_channels_ & bit) != 0u && (channel_std_sel_[channel] & kStdSelEncoderOn) == 0u &&
+                RunDecoderCommand(channel, command)) {
                 return;
             }
             if (command == kCmdInitCodec && (open_channels_ & bit) != 0u) {
@@ -305,6 +350,59 @@ private:
         }
         emu_.Get<Fatal>().Die("msm8255 vidc: command %u on channel %u (open 0x%X, std_sel 0x%X) is not modeled",
                               command, channel, open_channels_, regs_[kRegStdSel / 4u]);
+    }
+
+    bool RunDecoderCommand(uint32_t channel, uint32_t command) {
+        auto&                 decoder = emu_.Get<Msm8255VidcDecoder>();
+        Msm8255VidcDecodeRegs d;
+        d.std_sel           = channel_std_sel_[channel];
+        d.memory_model      = regs_[kRegMemStructSet / 4u];
+        d.frame_width       = regs_[kRegImgSizeX / 4u];
+        d.frame_height      = regs_[kRegImgSizeY / 4u];
+        d.decode_order      = regs_[kRegDecodeOrder / 4u];
+        d.metadata_enable   = regs_[kRegMetadataEnable / 4u];
+        d.ext_start         = regs_[kRegExtBufStart / 4u];
+        d.start_byte        = regs_[kRegStartByteNum / 4u];
+        d.unit_size         = regs_[kRegDecUnitSize / 4u];
+        d.input_tag         = regs_[kRegDecInputTag / 4u];
+        d.eos               = regs_[kRegDecEos / 4u];
+        d.flush_request     = regs_[kRegDecFlushRequest / 4u];
+        d.extradata_request = regs_[kRegDecExtradataRequest / 4u];
+        d.release_mask      = regs_[kRegDecReleaseMask / 4u];
+        d.dpb_count         = regs_[kRegDecDpbCount / 4u];
+        d.dpb_bytes         = regs_[kRegAllocatedDpb / 4u];
+        for (uint32_t n = 0; n < kDecDpbBuffers; ++n) d.dpb[n] = regs_[kRegDecDpbBuffer0 / 4u + n];
+        Msm8255VidcDecodeResult r;
+        if (command == kCmdInitCodec) {
+            r = decoder.ParseHeader(channel, d);
+            regs_[kRegDecMinDpb / 4u]   = r.min_dpb;
+            regs_[kRegDecDpbBytes / 4u] = r.dpb_bytes;
+            regs_[kRegDecProfile / 4u]  = r.profile_level;
+            regs_[kRegFrameType / 4u]   = r.frame_type;
+        } else if (command == kCmdInitBuffers) {
+            r = decoder.InitBuffers(channel, d);
+        } else if (command == kCmdFrameRun || command == kCmdFrameRunReallocate) {
+            r = command == kCmdFrameRun ? decoder.RunFrame(channel, d) : decoder.Reallocate(channel, d);
+            regs_[kRegDecYAddress / 4u] = r.y_address;
+            regs_[kRegDecCAddress / 4u] = r.c_address;
+            regs_[kRegDecTagTop / 4u]   = r.tag;
+            regs_[kRegDecTagBottom / 4u] = r.tag_bottom;
+            regs_[kRegFrameType / 4u]   = r.frame_type;
+            regs_[kRegDecDisplayFrameType / 4u] = r.display_frame_type;
+            regs_[kRegMetadataStatus / 4u]      = kNoMetadata;
+        } else {
+            return false;
+        }
+        regs_[kRegImgSizeX / 4u]       = r.width;
+        regs_[kRegImgSizeY / 4u]       = r.height;
+        regs_[kRegDecConsumed / 4u]    = r.consumed;
+        regs_[kRegDecDisplayStatus / 4u] = r.display_status;
+        regs_[kRegExtDecodeStatus / 4u]  = r.resolution_change | (r.operation_failed << kOperationFailedShift);
+        regs_[kRegErrorStatus / 4u]      = r.error_status;
+        regs_[kRegDecCropHorizontal / 4u] = r.crop_horizontal;
+        regs_[kRegDecCropVertical / 4u]   = r.crop_vertical;
+        Raise(r.interrupt);
+        return true;
     }
 
     Msm8255VidcEncodeRegs EncodeRegs(uint32_t channel) const {
@@ -355,6 +453,7 @@ private:
         open_channels_ = 0u;
         channel_std_sel_.fill(0u);
         emu_.Get<Msm8255VidcEncoder>().Reset();
+        emu_.Get<Msm8255VidcDecoder>().Reset();
     }
 
     void PublishLine() {

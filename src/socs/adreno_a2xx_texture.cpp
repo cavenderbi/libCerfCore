@@ -5,6 +5,7 @@
 #include "adreno_a2xx_tiling.h"
 #include <cerfcore/core/byte_order.h>
 #include <cerfcore/core/cerf_emulator.h>
+#include <cerfcore/lcd/qcom_tile_layout.h>
 #include <cerfcore/core/fatal.h>
 #include <cerfcore/boards/board_context.h>
 #include "adreno_a2xx_socs.h"
@@ -74,6 +75,8 @@ void AdrenoA2xxTexture::SampleLanes(const std::unordered_map<uint32_t,uint32_t>&
     const uint32_t width = (state[2] & 8191u) + 1u, height = ((state[2] >> 13) & 8191u) + 1u;
     const uint32_t clamp_x = (state[0] >> 10) & 7u, clamp_y = (state[0] >> 13) & 7u;
     const bool tiled = (state[0] & 0x80000000u) != 0;
+    constexpr uint32_t kVideoTileLayout = 1u << 28;
+    const bool video_tiled = (state[3] & kVideoTileLayout) != 0;
     const uint32_t dimension = (state[5] >> 9) & 3u;
     const bool cube = dimension == 3u;
     const bool sample_fetch = (instruction[0] & 31u) == 1u;
@@ -108,7 +111,7 @@ void AdrenoA2xxTexture::SampleLanes(const std::unordered_map<uint32_t,uint32_t>&
     if ((clamp_x != 0u && clamp_x != 1u && clamp_x != 2u) ||
         (clamp_y != 0u && clamp_y != 1u && clamp_y != 2u)) fail("unsupported clamp", state[0]);
     if ((state[4] & 0x003FFC3Cu) != 0) fail("unsupported descriptor LOD/aniso-walk state", state[4]);
-    if ((state[3] & 0xFE07E000u) != 0) fail("unsupported descriptor exponent/aniso/border", state[3]);
+    if ((state[3] & 0xEE07E000u) != 0) fail("unsupported descriptor exponent/aniso/border", state[3]);
     if ((instruction[2] & 0x7FFF3FFCu) != 0) fail("unsupported fetch LOD bias/offset", instruction[2]);
     const uint32_t aniso = (instruction[1] >> 18) & 7u, arbitrary = (instruction[1] >> 21) & 7u;
     const uint32_t reg_lod = (instruction[1] >> 29) & 3u;
@@ -135,6 +138,9 @@ void AdrenoA2xxTexture::SampleLanes(const std::unordered_map<uint32_t,uint32_t>&
             fail("unsupported cube layout/filter",state[5]);
     }
     const uint32_t last_level = layout.LastLevel();
+    if (video_tiled && (tiled || mipmapped || cube)) fail("unsupported video tile layout", state[3]);
+    const uint32_t video_tile_cols = video_tiled ? qcom_tile::Columns(pitch * bytes) : 0u;
+    const uint32_t video_tile_rows = video_tiled ? qcom_tile::Rows(height) : 0u;
     if (mipmapped) {
         /* i.MX51 libGLESv2.so.2 rb_init_tile_info 0xE7AA8: uncompressed bytes-per-texel layout;
            NXP yamato_enum.h: FMT_8_8_8_8=6, FMT_8_8=10. */
@@ -221,7 +227,7 @@ void AdrenoA2xxTexture::SampleLanes(const std::unordered_map<uint32_t,uint32_t>&
             }
             return out;
         }
-        if (!tiled)
+        if (!tiled && !video_tiled)
             for (size_t lane = 0; lane < count; ++lane)
                 lanes[lane].data = memory.UntranslatedRead(lanes[lane].base,
                     uint64_t(height - 1u) * pitch * bytes + uint64_t(width) * bytes, mmu_config);
@@ -249,7 +255,9 @@ void AdrenoA2xxTexture::SampleLanes(const std::unordered_map<uint32_t,uint32_t>&
                 const uint8_t* p = s.data ? s.data + offset : nullptr;
                 if (!p) {
                     const uint64_t address = tiled ? AdrenoA2xxTiledAddress(static_cast<uint32_t>(s.base),s.pitch,bytes,
-                        static_cast<uint32_t>(tx)+s.mip_x,static_cast<uint32_t>(ty)+s.mip_y) : s.base + offset;
+                        static_cast<uint32_t>(tx)+s.mip_x,static_cast<uint32_t>(ty)+s.mip_y) :
+                        video_tiled ? s.base + qcom_tile::Offset(static_cast<uint32_t>(tx) * bytes,
+                        static_cast<uint32_t>(ty), video_tile_cols, video_tile_rows) : s.base + offset;
                     if (texels) p = memory.CachedRead(*texels, address, bytes, mmu_config);
                     if (!p) {
                         memory.ReadBytes(address, bytes, mmu_config, copies[tap][lane].data());

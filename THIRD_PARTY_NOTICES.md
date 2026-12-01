@@ -54,3 +54,5 @@
 - **[coreboot](https://www.coreboot.org/)**
 - **[FFmpeg](https://ffmpeg.org/)**
 - **[mingw-w64](https://www.mingw-w64.org/)**
+- **[GStreamer](https://gstreamer.freedesktop.org/)**
+- **[GPAC](https://gpac.io/)**

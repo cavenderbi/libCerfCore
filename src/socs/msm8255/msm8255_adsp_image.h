@@ -25,6 +25,11 @@ inline constexpr std::array<uint32_t, 11> kMsm8255AdspModules = {
     kMsm8255AdspModuleAudRec1,  kMsm8255AdspModuleAudRec2,
 };
 
+inline constexpr std::array<uint32_t, 5> kMsm8255AdspAudPlayModules = {
+    kMsm8255AdspModuleAudPlay0, kMsm8255AdspModuleAudPlay1, kMsm8255AdspModuleAudPlay2,
+    kMsm8255AdspModuleAudPlay3, kMsm8255AdspModuleAudPlay4,
+};
+
 inline constexpr uint32_t kMsm8255AdspWidth16 = 16u;
 inline constexpr uint32_t kMsm8255AdspWidth32 = 32u;
 

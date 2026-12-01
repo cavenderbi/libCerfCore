@@ -2,7 +2,7 @@
   "name": "Nokia Lumia 800 (RM-819)",
   "short_name": "Lumia 800",
   "board_family_id": "nokia_sea_ray",
-  "support_level": "bootable_partial",
+  "support_level": "bootable_full",
   "internal__spec_divergences": "HSDPA 850/900/1900/2100",
   "dynamic_scale_factor": -1
 }

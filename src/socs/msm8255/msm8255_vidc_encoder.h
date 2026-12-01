@@ -1,5 +1,7 @@
 #pragma once
 
+#include "msm8255_vidc_regs.h"
+
 #include <cerfcore/core/service.h>
 
 #include <array>
@@ -48,8 +50,6 @@ struct Msm8255VidcEncodeResult {
     bool     buffer_full      = false;
     bool     metadata_written = false;
 };
-
-inline constexpr uint32_t kMsm8255VidcChannels = 4u;
 
 class Msm8255VidcEncoder : public Service {
 public:

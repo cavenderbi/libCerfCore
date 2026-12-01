@@ -192,8 +192,8 @@ void AdrenoA2xxDraw::Export(const AdrenoA2xxShaderState& state, const AdrenoA2xx
             Reject("unsupported memory export descriptor/index", z);
         std::array<uint32_t, 3> component{};
         for (uint32_t i = 0; i < component.size(); ++i) {
-            if (!std::isfinite(output.data[i])) Reject("nonfinite bin coordinate", i);
-            component[i] = static_cast<uint32_t>(std::clamp(output.data[i], 0.0f, 1.0f) * 255.0f);
+            const float value = std::isnan(output.data[i]) ? 0.0f : output.data[i];
+            component[i] = static_cast<uint32_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f);
         }
         const uint64_t address = uint64_t(x & 0x3FFFFFFFu) * 4u + static_cast<uint32_t>(index);
         AdrenoA2xxSpan destination = emu_.Get<AdrenoA2xxMemory>().WriteSpan(address, 1u, mmu);

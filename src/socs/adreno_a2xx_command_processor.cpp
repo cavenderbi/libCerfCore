@@ -1,6 +1,5 @@
 #include "adreno_a2xx_command_processor.h"
 
-#include "adreno_a2xx_blit.h"
 #include "adreno_a2xx_context.h"
 #include "adreno_a2xx_draw.h"
 #include "adreno_a2xx_gpu.h"
@@ -346,10 +345,7 @@ void AdrenoA2xxCommandProcessor::HandleRegToMem(const AdrenoA2xxPacket& packet) 
 
 void AdrenoA2xxCommandProcessor::HandleDrawIndx(const AdrenoA2xxPacket& packet) {
     auto& gpu = Gpu();
-    const uint32_t control = ReadOperand(packet, 1u);
-    if (control == 0x00040086u)
-        emu_.Get<AdrenoA2xxBlit>().Draw(control, packet.address, gpu.RegisterFile(), gpu.MmuConfig());
-    else emu_.Get<AdrenoA2xxDraw>().Packet(packet, gpu.RegisterFile(), gpu.MmuConfig());
+    emu_.Get<AdrenoA2xxDraw>().Packet(packet, gpu.RegisterFile(), gpu.MmuConfig());
 }
 
 void AdrenoA2xxCommandProcessor::HandleInterrupt(const AdrenoA2xxPacket& packet) {

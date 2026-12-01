@@ -1,6 +1,7 @@
 #pragma once
 
 #include "h264_picture.h"
+#include "h264_syntax_reader.h"
 
 #include <cstdint>
 #include <vector>
@@ -8,10 +9,6 @@
 namespace cerfcore {
 
 class MsbBitWriter;
-
-inline constexpr uint32_t kH264ProfileIdcBaseline = 66u;
-inline constexpr uint32_t kH264ProfileIdcMain     = 77u;
-inline constexpr uint32_t kH264ProfileIdcHigh     = 100u;
 
 enum class H264SliceMode : uint8_t { Single, MbCount, ByteCount };
 

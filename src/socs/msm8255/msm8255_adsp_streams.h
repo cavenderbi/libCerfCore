@@ -16,6 +16,8 @@ class StateReader;
 class StateWriter;
 
 inline constexpr uint32_t kMsm8255AdspUnityVolume = 0x2000u;
+inline constexpr uint32_t kMsm8255AdspRouteFtrt   = 1u;
+inline constexpr uint32_t kMsm8255AdspRouteRt     = 2u;
 
 struct Msm8255AdspStream {
     bool     enabled         = false;
@@ -39,7 +41,7 @@ class Msm8255AdspStreams : public Service {
 public:
     using Service::Service;
 
-    static constexpr uint32_t kCount = 5u;
+    static constexpr uint32_t kCount = static_cast<uint32_t>(kMsm8255AdspAudPlayModules.size());
 
     bool ShouldRegister() override;
 

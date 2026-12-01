@@ -1,14 +1,15 @@
+#include "msm8255_adec_framing.h"
 #include "msm8255_adsp.h"
 #include "msm8255_adsp_adec_format.h"
+#include "msm8255_adsp_host_pcm.h"
 #include "msm8255_adsp_image.h"
 #include "msm8255_adsp_streams.h"
 #include "msm8255_adsp_task.h"
 #include "msm8255_audio_mixer.h"
-#include "msm8255_wma_pro_repacketizer.h"
-#include "msm8255_wma_superframes.h"
 
 #include <cerfcore/boards/board_context.h>
 #include "msm8255_id.h"
+#include <cerfcore/core/byte_order.h>
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/core/fatal.h>
 #include <cerfcore/core/log.h>
@@ -17,8 +18,10 @@
 #include "../../core/deferred_jobs.h"
 #include "../../host/host_audio_decoder.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <vector>
 
@@ -26,21 +29,28 @@ namespace cerfcore {
 
 namespace {
 
-constexpr std::array<uint32_t, Msm8255AdspStreams::kCount> kDecoderModules = {
-    kMsm8255AdspModuleAudPlay0, kMsm8255AdspModuleAudPlay1, kMsm8255AdspModuleAudPlay2,
-    kMsm8255AdspModuleAudPlay3, kMsm8255AdspModuleAudPlay4,
-};
-
 constexpr uint32_t kOffCmdId = 0u;
 
 constexpr uint32_t kCmdDataAvail     = 0x0000u;
+constexpr uint32_t kCmdHpcmBufCfg    = 0x0003u;
+constexpr uint32_t kCmdBufferRefresh = 0x0004u;
+constexpr uint32_t kCmdDataAvailNt2  = 0x0005u;
+constexpr uint32_t kCmdOutportFlush  = 0x0006u;
 constexpr uint32_t kOffDecoderId     = 1u;
 constexpr uint32_t kOffBufPtr        = 2u;
 constexpr uint32_t kOffBufWords      = 3u;
 constexpr uint32_t kOffPartition     = 4u;
+constexpr uint32_t kOffWritePtr      = 5u;
 constexpr uint32_t kTunnelDecoderId  = 0u;
 constexpr uint32_t kPartition        = 0u;
 constexpr uint32_t kBytesPerWord     = 2u;
+
+constexpr uint32_t kMetaFieldMask  = 0xFFFF0000u;
+constexpr uint32_t kMetaWordsMask  = 0x0000FFFFu;
+constexpr uint32_t kInMetaMinBytes = 12u;
+constexpr size_t   kInMetaTsAt     = 2u;
+constexpr size_t   kInMetaFlagsAt  = 10u;
+constexpr uint16_t kInMetaEos      = 0x0001u;
 
 constexpr uint32_t kMsgNeedsData      = 0x0001u;
 constexpr uint32_t kNeedsDataWords    = 12u;
@@ -67,10 +77,11 @@ public:
     }
 
     void OnReady() override {
-        adsp_    = &emu_.Get<Msm8255Adsp>();
-        streams_ = &emu_.Get<Msm8255AdspStreams>();
-        mixer_   = &emu_.Get<Msm8255AudioMixer>();
-        memory_  = &emu_.Get<EmulatedMemory>();
+        adsp_     = &emu_.Get<Msm8255Adsp>();
+        streams_  = &emu_.Get<Msm8255AdspStreams>();
+        mixer_    = &emu_.Get<Msm8255AudioMixer>();
+        host_pcm_ = &emu_.Get<Msm8255AdspHostPcm>();
+        memory_   = &emu_.Get<EmulatedMemory>();
         for (uint32_t i = 0; i < Msm8255AdspStreams::kCount; ++i) {
             tasks_[i].owner  = this;
             tasks_[i].stream = i;
@@ -78,6 +89,7 @@ public:
         }
         streams_->RegisterChangeListener([this](uint32_t stream) { StreamChanged(tasks_[stream]); });
         streams_->RegisterFlushListener([this](uint32_t stream) { Flush(tasks_[stream]); });
+        host_pcm_->RegisterDrainedListener([this](uint32_t stream) { Service(tasks_[stream]); });
         mixer_->RegisterPlayedListener([this](uint32_t stream, uint64_t frames) { Played(tasks_[stream], frames); });
         mixer_->RegisterTickListener([this] {
             for (Decoder& d : tasks_) Service(d);
@@ -90,13 +102,12 @@ private:
         uint32_t            stream = 0;
 
         HostAudioDecoder                  decoder;
-        Msm8255WmaProRepacketizer         wma_pro;
-        bool                              repacketize = false;
-        Msm8255WmaSuperframes             wma_v2;
-        bool                              superframes = false;
+        Msm8255AdecFraming                framing;
         std::vector<std::vector<uint8_t>> packets;
         std::vector<uint8_t>              bytes;
         std::vector<int16_t>              pcm;
+        std::vector<HostAudioSpan>        spans;
+        int64_t                           input_pts = HostAudioDecoder::kNoPts;
         std::vector<uint8_t>              history;
         std::vector<uint32_t>             history_lengths;
         std::vector<uint32_t>             history_pending;
@@ -105,7 +116,7 @@ private:
         uint64_t                          consumed    = 0;
         uint64_t                          played      = 0;
 
-        uint32_t Module() const override { return kDecoderModules[stream]; }
+        uint32_t Module() const override { return kMsm8255AdspAudPlayModules[stream]; }
         void Command(const Msm8255AdspCommand& command) override { owner->Command(*this, command); }
         void Reset() override { owner->Close(*this); }
         void SaveState(StateWriter& w) override { owner->Save(*this, w); }
@@ -114,14 +125,24 @@ private:
     };
 
     void Command(Decoder& d, const Msm8255AdspCommand& command) {
-        const uint32_t cmd_id = command.words[kOffCmdId];
-        if (cmd_id != kCmdDataAvail) {
+        switch (command.words[kOffCmdId]) {
+        case kCmdDataAvail:     TunnelData(d, command); return;
+        case kCmdDataAvailNt2:  NonTunnelData(d, command); return;
+        case kCmdHpcmBufCfg:    host_pcm_->Configure(d.stream, command); return;
+        case kCmdBufferRefresh: host_pcm_->Refresh(d.stream, command); return;
+        case kCmdOutportFlush:  host_pcm_->FlushOutput(d.stream); return;
+        default:
             emu_.Get<Fatal>().Die("msm8255 adsp audplay: command 0x%08X for stream %u on queue %u is not modeled",
-                                  cmd_id, d.stream, command.queue);
+                                  command.words[kOffCmdId], d.stream, command.queue);
         }
+    }
+
+    bool Ftrt(const Decoder& d) const { return streams_->Stream(d.stream).routing == kMsm8255AdspRouteFtrt; }
+
+    void TunnelData(Decoder& d, const Msm8255AdspCommand& command) {
         const uint32_t phys  = command.words[kOffBufPtr];
         const uint32_t words = command.words[kOffBufWords];
-        if (!d.decoder.IsOpen() || command.words[kOffDecoderId] != kTunnelDecoderId ||
+        if (!d.decoder.IsOpen() || Ftrt(d) || command.words[kOffDecoderId] != kTunnelDecoderId ||
             command.words[kOffPartition] != kPartition) {
             emu_.Get<Fatal>().Die(
                 "msm8255 adsp audplay: data for stream %u (decoder id 0x%08X, %u words at 0x%08X, partition %u) is not modeled",
@@ -130,52 +151,87 @@ private:
         if (words == 0u) {
             LOG(SocIis, "msm8255 adsp audplay: stream %u end of stream after %llu bytes\n", d.stream,
                 static_cast<unsigned long long>(d.consumed));
-            EndOfStream(d);
+            EndOfStream(d, HostAudioDecoder::kNoPts);
             Service(d);
             return;
         }
-        Decode(d, phys, words * kBytesPerWord);
+        Consume(d, ReadInput(d, phys, words * kBytesPerWord), words * kBytesPerWord);
         d.want = true;
         Service(d);
     }
 
-    void Decode(Decoder& d, uint32_t phys, uint32_t length) {
+    void NonTunnelData(Decoder& d, const Msm8255AdspCommand& command) {
+        const uint32_t id    = command.words[kOffDecoderId];
+        const uint32_t phys  = command.words[kOffBufPtr];
+        const uint32_t total = command.words[kOffBufWords] * kBytesPerWord;
+        const uint32_t meta  = (id & kMetaWordsMask) * kBytesPerWord;
+        if (!d.decoder.IsOpen() || !Ftrt(d) || (id & kMetaFieldMask) != kMetaFieldMask || meta < kInMetaMinBytes ||
+            meta > total || command.words[kOffPartition] != kPartition || command.words[kOffWritePtr] != 0u) {
+            emu_.Get<Fatal>().Die(
+                "msm8255 adsp audplay: NT2 data for stream %u (decoder id 0x%08X, %u bytes at 0x%08X, partition %u, "
+                "write ptr 0x%08X) is not modeled",
+                d.stream, id, total, phys, command.words[kOffPartition], command.words[kOffWritePtr]);
+        }
+        const uint8_t* bytes = ReadInput(d, phys, total);
+        const int64_t  pts   = static_cast<int64_t>(cerf::le::U64(bytes + kInMetaTsAt));
+        const bool     eos   = (cerf::le::U16(bytes + kInMetaFlagsAt) & kInMetaEos) != 0u;
+        if (total > meta) {
+            d.input_pts = pts;
+            Consume(d, bytes + meta, total - meta);
+        }
+        if (eos) {
+            LOG(SocIis, "msm8255 adsp audplay: stream %u non-tunnel end of stream after %llu bytes\n", d.stream,
+                static_cast<unsigned long long>(d.consumed));
+            EndOfStream(d, pts);
+        }
+        d.want = true;
+        Service(d);
+    }
+
+    const uint8_t* ReadInput(Decoder& d, uint32_t phys, uint32_t length) {
         d.bytes.resize(length);
         if (memory_->TryCopyOut(phys, d.bytes.data(), length) != length) {
             emu_.Get<Fatal>().Die("msm8255 adsp audplay: the %u-byte buffer at PA 0x%08X for stream %u is not in guest memory",
                                   length, phys, d.stream);
         }
+        return d.bytes.data();
+    }
+
+    void Consume(Decoder& d, const uint8_t* data, uint32_t length) {
         d.pcm.clear();
-        DecodeBuffer(d, d.bytes.data(), length);
+        d.spans.clear();
+        DecodeBuffer(d, data, length);
         if (d.consumed == 0u) {
-            LOG(SocIis, "msm8255 adsp audplay: stream %u first buffer of %u bytes decoded to %zu frames\n", d.stream,
-                length, d.pcm.size() / Msm8255AudioMixer::kChannels);
+            LOG(SocIis, "msm8255 adsp audplay: stream %u first buffer of %u bytes decoded to %zu samples\n", d.stream,
+                length, d.pcm.size());
         }
         d.consumed += length;
         streams_->AddPlayed(d.stream, 0u, length);
-        if (!d.pcm.empty()) mixer_->Queue(d.stream, d.pcm);
+        Output(d);
+    }
+
+    void Output(Decoder& d) {
+        if (d.pcm.empty()) return;
+        if (!Ftrt(d)) {
+            mixer_->Queue(d.stream, d.pcm);
+            return;
+        }
+        const Msm8255AdecStreamInfo info = Msm8255AdecDecodedInfo(
+            streams_->Stream(d.stream), d.decoder.OutputRate(), d.decoder.OutputChannels(), d.decoder.AacExtension());
+        host_pcm_->Deliver(d.stream, info, d.decoder.OutputRate(), d.decoder.OutputChannels(), d.pcm, d.spans);
     }
 
     void DecodeBuffer(Decoder& d, const uint8_t* data, uint32_t length) {
-        if (d.repacketize) {
-            d.packets.clear();
-            const Msm8255WmaProRepacketizer::Result r = d.wma_pro.Push(data, length, d.packets);
-            if (r != Msm8255WmaProRepacketizer::Result::kOk) {
-                emu_.Get<Fatal>().Die("msm8255 adsp audplay: stream %u WMA Pro buffer of %u bytes: framing result %u",
-                                      d.stream, length, static_cast<uint32_t>(r));
-            }
-            DecodePackets(d);
-        } else if (d.superframes) {
-            d.packets.clear();
-            const Msm8255WmaSuperframes::Result r = d.wma_v2.Build(data, length, d.packets);
-            if (r != Msm8255WmaSuperframes::Result::kOk) {
-                emu_.Get<Fatal>().Die("msm8255 adsp audplay: stream %u WMA buffer of %u bytes: framing result %u",
-                                      d.stream, length, static_cast<uint32_t>(r));
-            }
-            DecodePackets(d);
-        } else {
-            DecodeBytes(d, data, length);
+        d.packets.clear();
+        if (const std::optional<Msm8255AdecFramingError> e = d.framing.Push(data, length, d.packets)) {
+            uint8_t head[8] = {};
+            std::memcpy(head, data, std::min<size_t>(length, sizeof(head)));
+            emu_.Get<Fatal>().Die("msm8255 adsp audplay: stream %u %s buffer of %u bytes (%02X%02X%02X%02X %02X%02X%02X%02X): "
+                                  "framing result %u",
+                                  d.stream, e->framing, length, head[0], head[1], head[2], head[3], head[4], head[5],
+                                  head[6], head[7], e->code);
         }
+        DecodePackets(d);
     }
 
     void Remember(Decoder& d, const uint8_t* data, uint32_t length) {
@@ -211,6 +267,7 @@ private:
         for (const uint32_t length : d.history_lengths) {
             Feed(d, d.history.data() + at, length);
             d.pcm.clear();
+            d.spans.clear();
             at += length;
         }
     }
@@ -225,32 +282,41 @@ private:
     }
 
     void Feed(Decoder& d, const uint8_t* data, size_t length) {
-        const HostAudioDecoder::Result r = d.decoder.Decode(data, length, d.pcm);
+        const HostAudioDecoder::Result r =
+            d.decoder.Decode(data, length, d.pcm, d.input_pts, Ftrt(d) ? &d.spans : nullptr);
+        d.input_pts = HostAudioDecoder::kNoPts;
         if (r != HostAudioDecoder::Result::kOk) {
             emu_.Get<Fatal>().Die("msm8255 adsp audplay: stream %u type %u, %zu bytes: decoder result %u", d.stream,
                                   streams_->Stream(d.stream).type, length, static_cast<uint32_t>(r));
         }
     }
 
-    void EndOfStream(Decoder& d) {
+    void EndOfStream(Decoder& d, int64_t pts) {
         d.pcm.clear();
-        if (d.repacketize) {
-            d.packets.clear();
-            d.wma_pro.Finish(d.packets);
-            DecodePackets(d);
-        }
-        const HostAudioDecoder::Result r = d.decoder.Finish(d.pcm);
+        d.spans.clear();
+        d.packets.clear();
+        d.framing.Finish(d.packets);
+        DecodePackets(d);
+        const HostAudioDecoder::Result r = d.decoder.Finish(d.pcm, Ftrt(d) ? &d.spans : nullptr);
         if (r != HostAudioDecoder::Result::kOk) {
             emu_.Get<Fatal>().Die("msm8255 adsp audplay: stream %u type %u end of stream: decoder result %u", d.stream,
                                   streams_->Stream(d.stream).type, static_cast<uint32_t>(r));
         }
         Forget(d);
-        if (!d.pcm.empty()) mixer_->Queue(d.stream, d.pcm);
-        d.eos_pending = true;
+        Output(d);
+        if (Ftrt(d)) {
+            host_pcm_->EndOfStream(d.stream, pts);
+        } else {
+            d.eos_pending = true;
+        }
     }
 
     void Service(Decoder& d) {
         if (!d.decoder.IsOpen()) return;
+        if (Ftrt(d)) {
+            if (d.want && host_pcm_->Drained(d.stream)) RequestData(d);
+            return;
+        }
         const uint64_t unplayed = mixer_->Unplayed(d.stream);
         if (d.eos_pending) {
             if (unplayed != 0u) return;
@@ -262,6 +328,10 @@ private:
             return;
         }
         if (!d.want || unplayed >= kRequestLeadFrames) return;
+        RequestData(d);
+    }
+
+    void RequestData(Decoder& d) {
         d.want = false;
         std::vector<uint32_t> payload(kNeedsDataWords, 0u);
         payload[kOffNeedsBytesHigh] = static_cast<uint32_t>(d.consumed >> kHalfWords);
@@ -291,36 +361,33 @@ private:
     }
 
     void Open(Decoder& d, bool reset_framers = true) {
-        const Msm8255AdspStream&             s      = streams_->Stream(d.stream);
-        const std::optional<HostAudioFormat> format = Msm8255AdecFormat(s);
+        const Msm8255AdspStream&       s      = streams_->Stream(d.stream);
+        std::optional<HostAudioFormat> format = Msm8255AdecFormat(s);
         if (!format) {
             emu_.Get<Fatal>().Die(
                 "msm8255 adsp audplay: decoder type %u on stream %u with parameter words %04X %04X %04X %04X is not modeled",
                 s.type, d.stream, s.params[5], s.params[6], s.params[7], s.params[8]);
         }
+        format->native_output = Ftrt(d);
         if (!d.decoder.Open(*format)) {
             emu_.Get<Fatal>().Die("msm8255 adsp audplay: the host decoder for type %u on stream %u does not open",
                                   s.type, d.stream);
         }
-        const std::optional<uint32_t> pro_flags = Msm8255WmaProDecodeFlags(s);
-        d.repacketize = pro_flags.has_value();
-        if (d.repacketize && reset_framers && !d.wma_pro.Reset(format->block_align, *pro_flags)) {
-            emu_.Get<Fatal>().Die("msm8255 adsp audplay: WMA Pro decode flags 0x%04X on stream %u have no frame length prefix",
-                                  *pro_flags, d.stream);
+        if (!d.framing.Configure(s, format->block_align, reset_framers)) {
+            emu_.Get<Fatal>().Die(
+                "msm8255 adsp audplay: decoder type %u on stream %u has no framing: parameter words 4 %04X, 6 %04X, 12 %04X, 13 %04X",
+                s.type, d.stream, s.params[4], s.params[6], s.params[12], s.params[13]);
         }
-        const std::optional<uint32_t> offset_bits = Msm8255WmaOffsetFieldBits(s);
-        d.superframes = offset_bits.has_value();
-        if (d.superframes && reset_framers) d.wma_v2.Reset(*offset_bits);
-        LOG(SocIis, "msm8255 adsp audplay: stream %u decodes type %u at %u Hz, %u channels, packet %u bytes\n",
+        LOG(SocIis,"msm8255 adsp audplay: stream %u decodes type %u at %u Hz, %u channels, packet %u bytes\n",
             d.stream, s.type, format->sample_rate, format->channels, format->block_align);
     }
 
     void Close(Decoder& d) {
         d.decoder.Close();
-        d.repacketize = false;
-        d.superframes = false;
+        d.framing.Off();
         Forget(d);
         mixer_->Drop(d.stream);
+        host_pcm_->Drop(d.stream);
         d.want        = false;
         d.eos_pending = false;
         d.consumed    = 0;
@@ -330,9 +397,10 @@ private:
     void Flush(Decoder& d) {
         if (!d.decoder.IsOpen()) return;
         d.decoder.Flush();
-        d.wma_pro.Clear();
+        d.framing.Clear();
         Forget(d);
         mixer_->Drop(d.stream);
+        host_pcm_->Drop(d.stream);
         d.eos_pending = false;
         d.want        = true;
         Service(d);
@@ -348,8 +416,7 @@ private:
         w.WriteBytes("audplay_history_pending", d.history_pending.data(), d.history_pending.size() * sizeof(uint32_t));
         w.Write<uint64_t>("audplay_history_bytes", d.history.size());
         w.WriteBytes("audplay_history", d.history.data(), d.history.size());
-        d.wma_pro.SaveState(w);
-        d.wma_v2.SaveState(w);
+        d.framing.SaveState(w);
     }
 
     void Restore(Decoder& d, StateReader& r) {
@@ -369,16 +436,14 @@ private:
         r.Read("audplay_history_bytes", bytes);
         d.history.resize(static_cast<size_t>(bytes));
         r.ReadBytes("audplay_history", d.history.data(), d.history.size());
-        d.wma_pro.RestoreState(r);
-        d.wma_v2.RestoreState(r);
+        d.framing.RestoreState(r);
         d.want        = want != 0u;
         d.eos_pending = eos_pending != 0u;
     }
 
     void Reopen(Decoder& d) {
         d.decoder.Close();
-        d.repacketize = false;
-        d.superframes = false;
+        d.framing.Off();
         const Msm8255AdspStream& s = streams_->Stream(d.stream);
         if (!s.enabled || !s.configured) return;
         Open(d, false);
@@ -389,6 +454,7 @@ private:
     Msm8255Adsp*        adsp_    = nullptr;
     Msm8255AdspStreams* streams_ = nullptr;
     Msm8255AudioMixer*  mixer_   = nullptr;
+    Msm8255AdspHostPcm* host_pcm_ = nullptr;
     EmulatedMemory*     memory_  = nullptr;
 
     std::array<Decoder, Msm8255AdspStreams::kCount> tasks_{};

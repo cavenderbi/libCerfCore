@@ -2,6 +2,8 @@
 
 #include "h264_deblocking_filter.h"
 #include "h264_slice_data_writer.h"
+#include "h264_syntax_reader.h"
+#include "start_code_units.h"
 #include "../core/msb_bit_writer.h"
 
 #include <algorithm>
@@ -17,10 +19,6 @@ constexpr uint32_t kMidSample    = 128u;
 constexpr uint8_t  kMinPcmSample = 1u;
 
 constexpr uint32_t kNalRefIdcReference = 3u;
-constexpr uint32_t kNalSliceNonIdr     = 1u;
-constexpr uint32_t kNalSliceIdr        = 5u;
-constexpr uint32_t kNalSps             = 7u;
-constexpr uint32_t kNalPps             = 8u;
 
 constexpr uint32_t kSliceTypeP = 0u;
 constexpr uint32_t kSliceTypeI = 2u;
@@ -33,12 +31,8 @@ constexpr uint32_t kDeblockingSkipSliceEdges = 2u;
 constexpr uint32_t kCropUnit                 = 2u;
 constexpr int32_t  kPicInitQp                = 26;
 constexpr uint32_t kConstraintSet1Bit        = 0x40u;
-constexpr uint32_t kConstraintSet3Bit        = 0x10u;
 constexpr uint32_t kChromaFormat420          = 1u;
-constexpr uint32_t kLevelIdc1bHigh           = 9u;
-constexpr uint32_t kLevelIdc1bConstrained    = 11u;
 
-constexpr uint8_t kStartCode[] = {0x00u, 0x00u, 0x00u, 0x01u};
 constexpr uint8_t kEmulationPrevention = 0x03u;
 
 }
@@ -51,10 +45,10 @@ H264Encoder::H264Encoder(const H264StreamConfig& config)
 std::vector<uint8_t> H264Encoder::SequenceHeader() const {
     const bool     high      = config_.profile_idc == kH264ProfileIdcHigh;
     const bool     set3      = config_.level_1b && !high;
-    const uint32_t level_idc = !config_.level_1b ? config_.level_idc : high ? kLevelIdc1bHigh : kLevelIdc1bConstrained;
+    const uint32_t level_idc = !config_.level_1b ? config_.level_idc : high ? kH264LevelIdc1b : kH264LevelIdc11;
     MsbBitWriter   sps;
     sps.Put(config_.profile_idc, 8u);
-    sps.Put((config_.constraint_set1 ? kConstraintSet1Bit : 0u) | (set3 ? kConstraintSet3Bit : 0u), 8u);
+    sps.Put((config_.constraint_set1 ? kConstraintSet1Bit : 0u) | (set3 ? kH264ConstraintSet3 : 0u), 8u);
     sps.Put(level_idc, 8u);
     sps.PutUe(0u);
     if (high) {
@@ -104,8 +98,8 @@ std::vector<uint8_t> H264Encoder::SequenceHeader() const {
     pps.PutTrailingBits();
 
     std::vector<uint8_t> out;
-    AppendNal(out, kNalRefIdcReference, kNalSps, sps.Bytes());
-    AppendNal(out, kNalRefIdcReference, kNalPps, pps.Bytes());
+    AppendNal(out, kNalRefIdcReference, kH264NalSps, sps.Bytes());
+    AppendNal(out, kNalRefIdcReference, kH264NalPps, pps.Bytes());
     return out;
 }
 
@@ -186,7 +180,7 @@ std::vector<uint8_t> H264Encoder::SliceNal(const SliceContext& ctx, uint32_t fir
         slice_data.WriteCavlc(rbsp, *ctx.kinds, *ctx.recon, ctx.frame->idr);
     }
     std::vector<uint8_t> nal;
-    AppendNal(nal, kNalRefIdcReference, ctx.frame->idr ? kNalSliceIdr : kNalSliceNonIdr, rbsp.Bytes());
+    AppendNal(nal, kNalRefIdcReference, ctx.frame->idr ? kH264NalIdr : kH264NalSlice, rbsp.Bytes());
     return nal;
 }
 
@@ -366,7 +360,7 @@ void H264Encoder::CopyMacroblock(const H264Picture& source, H264Picture& recon, 
 
 void H264Encoder::AppendNal(std::vector<uint8_t>& out, uint32_t nal_ref_idc, uint32_t nal_unit_type,
                             const std::vector<uint8_t>& rbsp) {
-    out.insert(out.end(), std::begin(kStartCode), std::end(kStartCode));
+    out.insert(out.end(), std::begin(kAnnexBStartCode), std::end(kAnnexBStartCode));
     out.push_back(static_cast<uint8_t>((nal_ref_idc << 5) | nal_unit_type));
     uint32_t zeros = 0u;
     for (uint8_t byte : rbsp) {

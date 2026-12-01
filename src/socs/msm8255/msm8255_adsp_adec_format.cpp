@@ -1,6 +1,8 @@
 #include "msm8255_adsp_adec_format.h"
 #include "msm8255_wma_superframes.h"
 
+#include "../../audio/aac_band_layout.h"
+
 #include <cerfcore/core/byte_order.h>
 
 #include <array>
@@ -43,9 +45,13 @@ constexpr uint32_t kOffAacFormat   = 5u;
 constexpr uint32_t kOffAacObject   = 6u;
 constexpr uint32_t kOffAacChannels = 13u;
 constexpr uint32_t kAacRaw         = 0x0000u;
+constexpr uint32_t kAacPseudoRaw   = 0x0001u;
 constexpr uint32_t kAacLoas        = 0x0002u;
 constexpr uint32_t kAacAdts        = 0xFFFFu;
-constexpr std::array<uint32_t, 13> kAacRates = {
+constexpr uint32_t kAacObjectLc    = 2u;
+constexpr uint32_t kAacBitstreamSbr   = 1u;
+constexpr uint32_t kAacBitstreamSbrPs = 2u;
+constexpr std::array<uint32_t, kAacSamplingIndexes> kAacRates = {
     96000u, 88200u, 64000u, 48000u, 44100u, 32000u, 24000u, 22050u, 16000u, 12000u, 11025u, 8000u, 7350u,
 };
 
@@ -102,6 +108,13 @@ std::optional<HostAudioFormat> WmaFormat(const Msm8255AdspStream& s) {
     return f;
 }
 
+std::optional<uint32_t> AacRateIndex(uint32_t rate) {
+    for (uint32_t index = 0u; index < kAacRates.size(); ++index) {
+        if (kAacRates[index] == rate) return index;
+    }
+    return std::nullopt;
+}
+
 std::optional<HostAudioFormat> AacFormat(const Msm8255AdspStream& s) {
     HostAudioFormat f;
     f.sample_rate = s.params[kOffRate];
@@ -115,12 +128,12 @@ std::optional<HostAudioFormat> AacFormat(const Msm8255AdspStream& s) {
         f.codec   = HostAudioCodec::kAacLatm;
         f.framing = HostAudioFraming::kParser;
         return f;
-    case kAacRaw: {
-        uint32_t index = 0u;
-        while (index < kAacRates.size() && kAacRates[index] != f.sample_rate) ++index;
-        if (index == kAacRates.size()) return std::nullopt;
+    case kAacRaw:
+    case kAacPseudoRaw: {
+        const std::optional<uint32_t> index = AacRateIndex(f.sample_rate);
+        if (!index) return std::nullopt;
         const uint32_t object = s.params[kOffAacObject];
-        const uint16_t config = static_cast<uint16_t>((object << 11) | (index << 7) | (f.channels << 3));
+        const uint16_t config = static_cast<uint16_t>((object << 11) | (*index << 7) | (f.channels << 3));
         f.codec   = HostAudioCodec::kAac;
         f.framing = HostAudioFraming::kPacketPerBuffer;
         f.extradata.assign(sizeof(config), 0u);
@@ -190,6 +203,21 @@ std::optional<HostAudioFormat> Msm8255AdecFormat(const Msm8255AdspStream& stream
     }
 }
 
+Msm8255AdecStreamInfo Msm8255AdecDecodedInfo(const Msm8255AdspStream& stream, uint32_t out_rate,
+                                             uint32_t out_channels, HostAacExtension extension) {
+    Msm8255AdecStreamInfo info;
+    info.channels    = out_channels;
+    info.sample_rate = out_rate;
+    if (stream.type != kDecAac || extension == HostAacExtension::kNone) return info;
+    info.sample_rate    = out_rate / 2u;
+    info.bitstream_info = kAacBitstreamSbr;
+    if (extension == HostAacExtension::kSbrPs) {
+        info.channels       = out_channels / 2u;
+        info.bitstream_info = kAacBitstreamSbrPs;
+    }
+    return info;
+}
+
 std::optional<uint32_t> Msm8255WmaProDecodeFlags(const Msm8255AdspStream& stream) {
     if (stream.type != kDecWmaPro) return std::nullopt;
     return stream.params[kOffProEncodeOpts];
@@ -199,6 +227,19 @@ std::optional<uint32_t> Msm8255WmaOffsetFieldBits(const Msm8255AdspStream& strea
     if (stream.type != kDecWma) return std::nullopt;
     return Msm8255WmaSuperframes::OffsetFieldBits(stream.params[kOffWmaRate], stream.params[kOffWmaChannels],
                                                   stream.params[kOffWmaBytesPerSec]);
+}
+
+bool Msm8255AacPseudoRawFraming(const Msm8255AdspStream& stream) {
+    return stream.type == kDecAac && stream.params[kOffAacFormat] == kAacPseudoRaw;
+}
+
+std::optional<Msm8255AacRawStream> Msm8255AacRawFraming(const Msm8255AdspStream& stream) {
+    if (stream.type != kDecAac || stream.params[kOffAacFormat] != kAacRaw) return std::nullopt;
+    Msm8255AacRawStream raw;
+    raw.sampling_index = AacRateIndex(stream.params[kOffRate]);
+    raw.channels       = stream.params[kOffAacChannels];
+    raw.low_complexity = stream.params[kOffAacObject] == kAacObjectLc;
+    return raw;
 }
 
 }

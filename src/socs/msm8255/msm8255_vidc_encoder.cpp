@@ -2,6 +2,7 @@
 
 #include <cerfcore/boards/board_context.h>
 #include "msm8255_id.h"
+#include "msm8255_vidc_regs.h"
 #include <cerfcore/core/byte_order.h>
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/core/fatal.h>
@@ -14,14 +15,11 @@ namespace cerfcore {
 namespace {
 
 constexpr uint32_t kStdSelEncoderH264 = 0x11u;
+using namespace msm8255_vidc;
+
 constexpr uint32_t kProfileMask       = 0xFFu;
-constexpr uint32_t kLevelShift        = 8u;
 constexpr uint32_t kLevelMask         = 0xFFu;
 constexpr uint32_t kProfileRegBits    = 0xFFFFu;
-constexpr uint32_t kProfileCodeBaseline = 0u;
-constexpr uint32_t kProfileCodeMain     = 1u;
-constexpr uint32_t kProfileCodeHigh     = 2u;
-constexpr uint32_t kProfileCodeCpb      = 3u;
 constexpr uint32_t kLevelCode1b         = 9u;
 constexpr uint32_t kLevelCodes[]        = {9u, 10u, 11u, 12u, 13u, 20u, 21u, 22u, 30u, 31u, 32u};
 
@@ -67,12 +65,6 @@ constexpr uint32_t kRcQpMask            = 0xFFu;
 constexpr uint32_t kRcDefinedBits       = kRcQpMask | (1u << 8) | (1u << 9);
 constexpr uint32_t kMaxQp               = 51u;
 
-constexpr uint32_t kMemStructLinear     = 0u;
-constexpr uint32_t kMemStructTile16x16 = 2u;
-constexpr uint32_t kMemStructTile64x32 = 3u;
-
-constexpr uint32_t kFrameTypeI = 1u;
-constexpr uint32_t kFrameTypeP = 2u;
 constexpr uint32_t kFrameNumModulus = 16u;
 constexpr uint32_t kIdrPicIdMask    = 0xFFFFu;
 
@@ -88,7 +80,9 @@ bool IsLevelCode(uint32_t level) {
     return false;
 }
 
-bool IsBaselineProfile(uint32_t profile) { return profile == kProfileCodeBaseline || profile == kProfileCodeCpb; }
+bool IsBaselineProfile(uint32_t profile) {
+    return profile == kProfileH264Baseline || profile == kProfileH264ConstrainedBaseline;
+}
 
 bool OffsetInRange(int32_t offset) { return offset >= -kMaxOffsetDiv2 && offset <= kMaxOffsetDiv2; }
 
@@ -113,7 +107,7 @@ bool Msm8255VidcEncoder::ShouldRegister() {
 void Msm8255VidcEncoder::RequireStream(const Msm8255VidcEncodeRegs& regs, uint32_t mb_count) const {
     const uint32_t profile = regs.profile & kProfileMask;
     const uint32_t level   = (regs.profile >> kLevelShift) & kLevelMask;
-    if (regs.std_sel != kStdSelEncoderH264 || profile > kProfileCodeCpb || !IsLevelCode(level) ||
+    if (regs.std_sel != kStdSelEncoderH264 || profile > kProfileH264ConstrainedBaseline || !IsLevelCode(level) ||
         (regs.profile & ~kProfileRegBits) != 0u || regs.start_byte != 0u || regs.width == 0u || regs.height == 0u ||
         (regs.width % 2u) != 0u || (regs.height % 2u) != 0u) {
         emu_.Get<Fatal>().Die("msm8255 vidc: encoding std_sel 0x%X profile 0x%X %ux%u start byte %u is not modeled",
@@ -162,10 +156,10 @@ H264StreamConfig StreamConfig(const Msm8255VidcEncodeRegs& regs) {
     H264StreamConfig config;
     config.width             = regs.width;
     config.height            = regs.height;
-    config.profile_idc       = profile == kProfileCodeMain ? kH264ProfileIdcMain
-                               : profile == kProfileCodeHigh ? kH264ProfileIdcHigh
+    config.profile_idc       = profile == kProfileH264Main ? kH264ProfileIdcMain
+                               : profile == kProfileH264High ? kH264ProfileIdcHigh
                                                              : kH264ProfileIdcBaseline;
-    config.constraint_set1   = profile == kProfileCodeCpb;
+    config.constraint_set1   = profile == kProfileH264ConstrainedBaseline;
     config.level_1b          = level == kLevelCode1b;
     config.level_idc         = level;
     config.cabac             = (regs.entropy & kEntropyCabac) != 0u;
@@ -310,7 +304,7 @@ Msm8255VidcEncodeResult Msm8255VidcEncoder::EncodeFrame(uint32_t channel, const 
     s.frames_since_idr = idr ? 1u : s.frames_since_idr + 1u;
     s.refresh_next     = encoded.refresh_next;
     result.bytes       = result.needed;
-    result.frame_type  = idr ? kFrameTypeI : kFrameTypeP;
+    result.frame_type  = idr ? kFrameI : kFrameP;
     return result;
 }
 

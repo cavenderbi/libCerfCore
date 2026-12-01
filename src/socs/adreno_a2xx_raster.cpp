@@ -68,11 +68,15 @@ void AdrenoA2xxRaster::Primitive(std::span<const AdrenoA2xxTriangle> triangles,
         raster != registers.end() && (raster->second & 0xC0000000u) != 0x40000000u;
     const AdrenoA2xxClipper clipper{directx_z, raster != registers.end() && (raster->second & 0x100000u) != 0u};
     for (const auto& vertices : triangles) {
+        if (std::any_of(vertices.begin(), vertices.end(), [](const AdrenoA2xxShaderState* v) {
+                const auto& p = v->exports[kAdrenoA2xxPositionExport];
+                return !std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) || !std::isfinite(p[3]);
+            }))
+            continue;
         bool outside = false;
         for (unsigned i = 0; enabled && i < 3u; ++i) {
             const auto& p = vertices[i]->exports[kAdrenoA2xxPositionExport];
             if (!(vertices[i]->export_mask & (uint64_t{1} << kAdrenoA2xxPositionExport))) fail("missing position",i);
-            for (float component : p) if (!std::isfinite(component)) fail("homogeneous clipping",i);
             if (!transform.TakesReciprocalW() && p[3] != 1.0f) fail("premultiplied nonunit W",i);
             outside |= clipper.Outside(p);
         }
@@ -207,7 +211,25 @@ void AdrenoA2xxRaster::SetupTriangle(const AdrenoA2xxTriangle& vertices, const A
     const bool tiled_target = resolve ? copy.DestTiled() : tiled;
     if ((color_mask & ~15u) != 0) fail("color mask",color_mask);
     const uint32_t vtx = reg(0x2302);
-    if (vtx != 5u) fail("pixel center/quantization",vtx);
+    const uint32_t round_mode = (vtx >> 1) & 3u, quant_mode = (vtx >> 7) & 7u;
+    if ((vtx & ~0x387u) != 0u || quant_mode > 4u) fail("pixel center/quantization",vtx);
+    const double steps = static_cast<double>(16u >> quant_mode);
+    const double center = (vtx & 1u) ? 0.0 : 0.5;
+    auto quantize = [&](double v) {
+        const double scaled = (v + center) * steps;
+        double q = 0;
+        switch (round_mode) {
+            case 0: q = std::trunc(scaled); break;
+            case 1: q = std::round(scaled); break;
+            case 2: q = std::nearbyint(scaled); break;
+            default: {
+                q = std::floor(scaled);
+                const double fraction = scaled - q;
+                if (fraction > 0.5 || (fraction == 0.5 && std::fmod(q, 2.0) == 0.0)) q += 1.0;
+            }
+        }
+        return q / steps;
+    };
     std::array<AdrenoA2xxPixelPoint,3> points{};
     auto window_depth = [&](const AdrenoA2xxVec4& p) {
         double z = p[2] * (transform.ZPremultiplied() ? 1.0 : transform.InverseW(p[3]));
@@ -242,7 +264,7 @@ void AdrenoA2xxRaster::SetupTriangle(const AdrenoA2xxTriangle& vertices, const A
                 fail("out-of-range depth",std::bit_cast<uint32_t>(static_cast<float>(z)));
 
         }
-        points[i] = {std::nearbyint(x * 16.0) / 16.0,std::nearbyint(y * 16.0) / 16.0,inverse_w,z};
+        points[i] = {quantize(x),quantize(y),inverse_w,z};
     }
     double area = AdrenoA2xxTriangleEdges::Edge({points[0].x,points[0].y},{points[1].x,points[1].y},
                                                 points[2].x,points[2].y);
