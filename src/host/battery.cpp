@@ -14,27 +14,24 @@ int Battery::ChargePercent() const {
     return charge_percent_;
 }
 
-bool Battery::OnBattery() const {
-    std::lock_guard<std::mutex> lk(mtx_);
-    return on_battery_;
-}
+bool Battery::OnBattery() const { return !OnExternalPower(); }
 
 bool Battery::OnExternalPower() const {
+    if (external_power_) return external_power_();
     std::lock_guard<std::mutex> lk(mtx_);
     return !on_battery_;
 }
 
-bool Battery::Charging() const {
-    std::lock_guard<std::mutex> lk(mtx_);
-    return ChargingAt(!on_battery_, charge_percent_);
-}
+bool Battery::Charging() const { return ChargingAt(OnExternalPower(), ChargePercent()); }
 
 void Battery::SetChargePercent(int percent) {
     UpdateFromHost([&] { charge_percent_ = std::clamp(percent, 0, kFullPercent); });
 }
 
-void Battery::SetOnBattery(bool on_battery) {
+bool Battery::SetOnBattery(bool on_battery) {
+    if (external_power_) return false;
     UpdateFromHost([&] { on_battery_ = on_battery; });
+    return true;
 }
 
 void Battery::UpdateFromHost(const std::function<void()>& write) {
@@ -52,8 +49,9 @@ void Battery::Propagate() {
 }
 
 void Battery::SaveObjectState(StateWriter& w) const {
+    const bool                  on_battery = OnBattery();
     std::lock_guard<std::mutex> lk(mtx_);
-    w.Write<uint8_t>("on_battery", on_battery_ ? 1u : 0u);
+    w.Write<uint8_t>("on_battery", on_battery ? 1u : 0u);
     w.Write<int32_t>("fill_percent", charge_percent_);
 }
 
@@ -64,7 +62,7 @@ void Battery::RestoreObjectState(StateReader& r) {
     r.Read("fill_percent", percent);
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        on_battery_     = on != 0u;
+        if (!external_power_) on_battery_ = on != 0u;
         charge_percent_ = percent;
     }
     Propagate();

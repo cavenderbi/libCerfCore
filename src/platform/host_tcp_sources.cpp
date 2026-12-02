@@ -13,6 +13,21 @@ namespace host_platform {
 
 namespace {
 
+constexpr char     kLoopback[]    = "127.0.0.1";
+constexpr size_t   kPortDigitsMax = 5;
+constexpr unsigned kPortMax       = 65535;
+
+std::optional<uint16_t> ParsePort(const std::string& text) {
+    if (text.empty() || text.size() > kPortDigitsMax) return std::nullopt;
+    unsigned value = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') return std::nullopt;
+        value = value * 10u + static_cast<unsigned>(c - '0');
+    }
+    if (value == 0 || value > kPortMax) return std::nullopt;
+    return static_cast<uint16_t>(value);
+}
+
 bool StartSockets(uint32_t& error) {
     int code = 0;
     if (StartNetworking(code)) return true;
@@ -101,6 +116,24 @@ private:
 std::string HostPortText(const std::string& host, uint16_t port) {
     const bool bracket = host.find(':') != std::string::npos;
     return (bracket ? "[" + host + "]" : host) + ":" + std::to_string(port);
+}
+
+std::optional<HostPortAddress> ParseHostPort(const std::string& text) {
+    std::string host = kLoopback;
+    std::string port = text;
+    if (!text.empty() && text.front() == '[') {
+        const size_t close = text.find("]:");
+        if (close == std::string::npos) return std::nullopt;
+        host = text.substr(1, close - 1u);
+        port = text.substr(close + 2u);
+    } else if (const size_t colon = text.rfind(':'); colon != std::string::npos) {
+        host = text.substr(0, colon);
+        port = text.substr(colon + 1u);
+        if (host.find(':') != std::string::npos) return std::nullopt;
+    }
+    const std::optional<uint16_t> number = ParsePort(port);
+    if (host.empty() || !number) return std::nullopt;
+    return HostPortAddress{std::move(host), *number};
 }
 
 std::unique_ptr<HostStreamSource> NewTcpListener(std::string host, uint16_t port) {

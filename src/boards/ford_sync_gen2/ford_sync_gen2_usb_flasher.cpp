@@ -1,20 +1,15 @@
-#include "../../socs/imx51/usb_device_host.h"
+#include "ford_sync_gen2_usb_flasher.h"
 
-#include "../../boot/sec_flash.h"
 #include <cerfcore/core/byte_order.h>
 #include <cerfcore/core/cerf_emulator.h>
+#include <cerfcore/core/fatal.h>
 #include <cerfcore/core/log.h>
-#include <cerfcore/core/service.h>
-#include <cerfcore/boards/board_context.h>
-#include "ford_sync_gen2_family_id.h"
-#include <cerfcore/host/machine_object.h>
-#include <cerfcore/host/machine_object_tree.h>
 #include "../../peripherals/usb/usb_device.h"
-#include "../../socs/imx51/imx51_usboh3.h"
 #include <cerfcore/state/state_stream.h>
 
-#include <cstdint>
-#include <cstring>
+#include <algorithm>
+#include <memory>
+#include <utility>
 
 namespace cerfcore {
 
@@ -24,241 +19,247 @@ using cerf::le::Put32;
 using cerf::le::U16;
 using cerf::le::U32;
 
-/* Ford SYNC2 USB host driver (CERF plays the host PC for SBOOT's USB-device
-   flasher). Control-request encodings grounded in SBOOT sub_8005F0A4 /
-   sub_8005EAFC / sub_8005EE80 / sub_8005EECC; the post-enumeration download
-   protocol in sub_8004FF60. */
-class FordSyncGen2UsbFlasher : public Service, public UsbDeviceHost, public MachineObject {
-public:
-    using Service::Service;
+constexpr char     kName[]           = "[Ford Sync 2] Factory Flashing Tool";
+constexpr char     kChooseImage[]    = "choose_image";
+constexpr char     kPackageRequest[] = "sec_package";
+constexpr char     kOpenFailed[]     = "sec_package_open_failed";
+constexpr uint32_t kFordSig          = 0xCB00C001u;
+constexpr uint16_t kConfiguration    = 1u;
+constexpr uint32_t kTagConfigure     = 1u;
+constexpr uint32_t kTagIn            = 2u;
+constexpr uint32_t kTagOut           = 3u;
+constexpr uint32_t kReceiveChunk     = 0x1FFFu;
+constexpr uint64_t kImageHeaderBytes = 0x80u;
 
-    bool ShouldRegister() override {
-        auto* bd = emu_.TryGet<BoardContext>();
-        return bd && bd->GetBoardFamilyId() == BoardFamilyId::FordSyncGen2;
+uint64_t DownloadEnd(const SecHeader& sec) {
+    const uint64_t payload_end = uint64_t{sec.pkcs7_off} + sec.cat_len + sec.sgm_size;
+    return std::max(payload_end, kImageHeaderBytes);
+}
+
+}
+
+UsbHostType FordSyncGen2UsbFlasher::Type(CerfEmulator& emu) {
+    UsbHostType type;
+    type.insertable   = InsertableType{kTypeId, kName, {InsertCommand{kChooseImage, {}}}};
+    type.request_id   = kPackageRequest;
+    type.request_kind = MachineRequestKind::kPath;
+    type.extensions   = {"sec"};
+    type.create       = [&emu](const std::string& package) {
+        return std::make_unique<FordSyncGen2UsbFlasher>(emu, package);
+    };
+    return type;
+}
+
+InsertedItem FordSyncGen2UsbFlasher::Item() const {
+    std::lock_guard<std::mutex> lk(package_mtx_);
+    return InsertedItem{kTypeId, kName, StorageCardFacts{package_, file_ ? file_->Size() : 0u}};
+}
+
+bool FordSyncGen2UsbFlasher::Open(UsbHostLink& link, Lost, UsbHostFailure& failure) {
+    std::lock_guard<std::mutex> lk(package_mtx_);
+    if (!file_) {
+        auto         file = std::make_unique<MappedFile>();
+        SecContainer sec;
+        if (!file->Open(package_) || !sec.Open(*file) || file->Size() < DownloadEnd(sec.Header())) {
+            LOG(UsbOtg, "[USBHOST] Ford flasher: %s is not a readable .sec package\n", package_.c_str());
+            failure = UsbHostFailure{kOpenFailed, 0u, package_};
+            return false;
+        }
+        file_ = std::move(file);
+        sec_  = sec;
     }
+    link_ = &link;
+    return true;
+}
 
-    void OnReady() override {
-        emu_.Get<Imx51Usboh3>().RegisterDeviceHost(this);
-        emu_.Get<MachineObjectTree>().Add(this);
+void FordSyncGen2UsbFlasher::LinkEnumerated(const UsbEnumeration& enumeration) {
+    dl_ = DlPhase::kNone;
+    FindBulkEndpoints(enumeration.configuration);
+    if (in_ep_ == 0u || out_ep_ == 0u) {
+        LOG(UsbOtg, "[USBHOST] the Ford device configuration has no bulk IN and OUT endpoint pair\n");
+        return;
     }
+    UsbTransfer configure;
+    configure.tag     = kTagConfigure;
+    configure.control = true;
+    UsbDevice::SetupPacket{0u, UsbDevice::kReqSetConfiguration, kConfiguration, 0u, 0u}.Encode(configure.setup);
+    link_->Submit(std::move(configure));
+}
 
-    void OnDeviceReset() override {
-        LOG(UsbOtg, "[USBHOST] device reset -> enumerate\n");
-        step_ = Step::kDevDesc;
-        dl_   = DlPhase::kNone;
-        GetDescriptor(UsbDevice::kDescDevice, UsbDevice::kDevDescSize);
+void FordSyncGen2UsbFlasher::TransferDone(const UsbTransfer& transfer, UsbTransferStatus status) {
+    if (status != UsbTransferStatus::kDone) {
+        LOG(UsbOtg, "[USBHOST] Ford transfer %u ended with status %u\n", transfer.tag, static_cast<unsigned>(status));
+        return;
     }
-
-    void OnDeviceIn(uint32_t ep, const uint8_t* data, uint32_t len) override {
-        if (ep != 0) { OnBulkIn(data, len); return; }
-        /* EP0 IN: a non-zero length is a control DATA stage (advance on its status
-           stage); a zero length is the status stage of a no-data request. */
-        if (len == 0) AdvanceAfterStatus();
-        else          CaptureData(data, len);
+    switch (transfer.tag) {
+    case kTagConfigure:
+        LOG(UsbOtg, "[USBHOST] device CONFIGURED - enumeration complete\n");
+        SubmitIn();
+        break;
+    case kTagIn:
+        OnBulkIn(transfer.data.data(), transfer.actual);
+        SubmitIn();
+        break;
+    default:
+        SubmitOut();
+        break;
     }
+}
 
-    uint32_t OnDeviceOut(uint32_t ep, uint8_t* dst, uint32_t max) override {
-        if (ep == 0) { AdvanceAfterStatus(); return 0; }  /* control status stage */
-        return ServeDownload(dst, max);
-    }
+void FordSyncGen2UsbFlasher::SaveState(StateWriter& w) const {
+    const uint32_t package_bytes = static_cast<uint32_t>(package_.size());
+    w.Write("ford_sec_package_bytes", package_bytes);
+    w.WriteBytes("ford_sec_package", package_.data(), package_bytes);
+    w.Write<uint8_t>("dl", static_cast<uint8_t>(dl_));
+    w.Write("cat_off", cat_off_);
+    w.Write("cat_remaining", cat_remaining_);
+    w.Write("seg_off", seg_off_);
+    w.Write("seg_remaining", seg_remaining_);
+    w.Write("segment_left", segment_left_);
+    w.Write("in_ep", in_ep_);
+    w.Write("out_ep", out_ep_);
+    w.Write("in_packet", in_packet_);
+}
 
-    void SaveObjectState(StateWriter& w) const override {
-        w.Write<uint8_t>("step", static_cast<uint8_t>(step_));
-        w.Write("conf_total", conf_total_);
-        w.Write<uint8_t>("dl", static_cast<uint8_t>(dl_));
-        w.Write("cat_off", cat_off_);
-        w.Write("cat_remaining", cat_remaining_);
-        w.Write("seg_off", seg_off_);
-        w.Write("seg_remaining", seg_remaining_);
-    }
-    void RestoreObjectState(StateReader& r) override {
-        uint8_t s = 0; r.Read("step", s); step_ = static_cast<Step>(s);
-        r.Read("conf_total", conf_total_);
-        uint8_t d = 0; r.Read("dl", d); dl_ = static_cast<DlPhase>(d);
-        r.Read("cat_off", cat_off_);
-        r.Read("cat_remaining", cat_remaining_);
-        r.Read("seg_off", seg_off_);
-        r.Read("seg_remaining", seg_remaining_);
-    }
-
-    // Once we have USB somewhere, this should become hot-pluggable device follwing PCMCIA example
-    std::string       ObjectId() const override { return "usb"; }
-    static constexpr char kObjectName[] = "[Ford Sync 2] Factory Flashing Tool";
-    std::string       ObjectName() const override { return kObjectName; }
-    MachineObjectKind ObjectKind() const override { return MachineObjectKind::kUsbFlasher; }
-
-private:
-    enum class Step { kIdle, kDevDesc, kSetAddr, kConfShort, kConfFull, kSetConfig, kConfigured };
-
-    /* Ford download protocol phases (sub_8004FF60). Increment 1 answers the 124B
-       request with the 60B TransactionInfo; the image-header/CAT/segment phases
-       follow. */
-    enum class DlPhase { kNone, kTxnInfo, kImgHdr, kCat, kSegment, kDone };
-
-    static constexpr uint32_t kFordSig      = 0xCB00C001u;
-
-    void Send(uint8_t bm_req, uint8_t b_req, uint16_t w_value,
-              uint16_t w_index, uint16_t w_length) {
-        uint8_t s[UsbDevice::SetupPacket::kSize];
-        UsbDevice::SetupPacket{bm_req, b_req, w_value, w_index, w_length}.Encode(s);
-        emu_.Get<Imx51Usboh3>().DeliverSetup(s);
-    }
-    void GetDescriptor(uint8_t type, uint16_t len) {
-        Send(UsbDevice::kReqDirDeviceToHost, UsbDevice::kReqGetDescriptor,
-             static_cast<uint16_t>(type << 8), 0, len);
-    }
-    void SetAddress(uint16_t addr) { Send(0x00, UsbDevice::kReqSetAddress, addr, 0, 0); }       /* sub_8005EE80 */
-    void SetConfiguration(uint16_t cfg) { Send(0x00, UsbDevice::kReqSetConfiguration, cfg, 0, 0); }   /* sub_8005EECC */
-
-    void CaptureData(const uint8_t* d, uint32_t len) {
-        switch (step_) {
-            case Step::kDevDesc:
-                if (len >= UsbDevice::kDevDescOffIdProduct + 2)
-                    LOG(UsbOtg, "[USBHOST] device descriptor bLength=%u VID=0x%04X PID=0x%04X\n",
-                        d[0], U16(d, UsbDevice::kDevDescOffIdVendor),
-                        U16(d, UsbDevice::kDevDescOffIdProduct));
-                break;
-            case Step::kConfShort:
-                if (len >= UsbDevice::kCfgDescOffTotalLength + 2)
-                    conf_total_ = U16(d, UsbDevice::kCfgDescOffTotalLength);
-                LOG(UsbOtg, "[USBHOST] config descriptor wTotalLength=%u\n", conf_total_);
-                break;
-            case Step::kConfFull:
-                LogEndpoints(d, len);
-                break;
-            default:
-                break;
+void FordSyncGen2UsbFlasher::RestoreState(StateReader& r) {
+    uint32_t package_bytes = 0u;
+    r.Read("ford_sec_package_bytes", package_bytes);
+    std::string package(package_bytes, '\0');
+    r.ReadBytes("ford_sec_package", package.data(), package_bytes);
+    {
+        std::lock_guard<std::mutex> lk(package_mtx_);
+        if (package != package_) {
+            file_.reset();
+            package_ = std::move(package);
         }
     }
+    uint8_t d = 0;
+    r.Read("dl", d);
+    dl_ = static_cast<DlPhase>(d);
+    r.Read("cat_off", cat_off_);
+    r.Read("cat_remaining", cat_remaining_);
+    r.Read("seg_off", seg_off_);
+    r.Read("seg_remaining", seg_remaining_);
+    r.Read("segment_left", segment_left_);
+    r.Read("in_ep", in_ep_);
+    r.Read("out_ep", out_ep_);
+    r.Read("in_packet", in_packet_);
+}
 
-    /* Walk the config-descriptor chain (each: bLength@0, bDescriptorType@1) and
-       log the endpoint descriptors (bEndpointAddress@2, bmAttributes@3) the Ford
-       bulk transport uses. */
-    void LogEndpoints(const uint8_t* d, uint32_t len) {
-        for (uint32_t i = 0; i + 2 <= len;) {
-            const uint8_t blen = d[i], btype = d[i + 1];
-            if (blen == 0) break;
-            if (btype == UsbDevice::kDescEndpoint && i + 4 <= len)
-                LOG(UsbOtg, "[USBHOST] endpoint addr=0x%02X attr=0x%02X\n", d[i + 2], d[i + 3]);
-            i += blen;
+void FordSyncGen2UsbFlasher::FindBulkEndpoints(const std::vector<uint8_t>& configuration) {
+    in_ep_     = 0u;
+    out_ep_    = 0u;
+    in_packet_ = 0u;
+    UsbDevice::ForEachDescriptor(configuration, [this](const uint8_t* d, uint32_t length) {
+        if (d[UsbDevice::kDescOffType] != UsbDevice::kDescEndpoint || length < UsbDevice::kEpDescSize) return;
+        const uint8_t address    = d[UsbDevice::kEpDescOffAddress];
+        const uint8_t attributes = d[UsbDevice::kEpDescOffAttributes];
+        LOG(UsbOtg, "[USBHOST] endpoint addr=0x%02X attr=0x%02X\n", address, attributes);
+        if ((attributes & UsbDevice::kEpAttrTransferTypeMask) != UsbDevice::kEpAttrBulk) return;
+        const uint32_t number = address & UsbDevice::kEpAddressNumberMask;
+        if ((address & UsbDevice::kEpAddressIn) == 0u) {
+            if (out_ep_ == 0u) out_ep_ = number;
+            return;
         }
+        if (in_ep_ != 0u) return;
+        in_ep_     = number;
+        in_packet_ = U16(d, UsbDevice::kEpDescOffMaxPacket) & UsbDevice::kEpMaxPacketMask;
+    });
+    if (in_packet_ == 0u) in_ep_ = 0u;
+}
+
+void FordSyncGen2UsbFlasher::SubmitIn() {
+    UsbTransfer t;
+    t.tag = kTagIn;
+    t.ep  = in_ep_;
+    t.in  = true;
+    t.data.assign(in_packet_, 0u);
+    link_->Submit(std::move(t));
+}
+
+void FordSyncGen2UsbFlasher::SubmitOut() {
+    UsbTransfer t;
+    t.tag = kTagOut;
+    t.ep  = out_ep_;
+    switch (dl_) {
+        case DlPhase::kTxnInfo: SendTxnInfo(t.data); break;
+        case DlPhase::kImgHdr:  SendImgHdr(t.data);  break;
+        case DlPhase::kCat:     SendCat(t.data);     break;
+        case DlPhase::kSegment: SendSeg(t.data);     break;
+        default:                return;
     }
+    link_->Submit(std::move(t));
+}
 
-    void AdvanceAfterStatus() {
-        switch (step_) {
-            case Step::kDevDesc:   step_ = Step::kSetAddr;   SetAddress(1);                  break;
-            case Step::kSetAddr:   step_ = Step::kConfShort; GetDescriptor(UsbDevice::kDescConfiguration, UsbDevice::kCfgDescSize);  break;
-            case Step::kConfShort: step_ = Step::kConfFull;  GetDescriptor(UsbDevice::kDescConfiguration, conf_total_); break;
-            case Step::kConfFull:  step_ = Step::kSetConfig; SetConfiguration(1);            break;
-            case Step::kSetConfig: step_ = Step::kConfigured;
-                LOG(UsbOtg, "[USBHOST] device CONFIGURED - enumeration complete\n");           break;
-            default: break;
-        }
+void FordSyncGen2UsbFlasher::ReadPackage(uint64_t offset, std::vector<uint8_t>& out, uint32_t n) {
+    out.resize(n);
+    const size_t got = file_->Read(offset, out.data(), n);
+    if (got != n) {
+        emu_.Get<Fatal>().UserError("Ford flasher: the .sec package ends at 0x%llX inside a %u-byte piece",
+                                    static_cast<unsigned long long>(offset + got), n);
     }
+}
 
-    /* Device->host bulk IN: the 124-byte download request (sig 0xCB00C001) opens
-       the download (sub_8004FF60); later 28-byte responses are status acks. */
-    void OnBulkIn(const uint8_t* data, uint32_t len) {
-        const uint32_t sig = (len >= 4) ? U32(data) : 0u;
-        if (dl_ == DlPhase::kNone && sig == kFordSig) {
-            LOG(UsbOtg, "[USBHOST] Ford download request (%u B) -> sending TransactionInfo\n", len);
-            dl_ = DlPhase::kTxnInfo;
-        }
+void FordSyncGen2UsbFlasher::OnBulkIn(const uint8_t* data, uint32_t len) {
+    const uint32_t sig = (len >= 4) ? U32(data) : 0u;
+    if (dl_ == DlPhase::kNone && sig == kFordSig) {
+        LOG(UsbOtg, "[USBHOST] Ford download request (%u B) -> sending TransactionInfo\n", len);
+        dl_ = DlPhase::kTxnInfo;
+        SubmitOut();
     }
+}
 
-    /* Host->device bulk OUT: feed the Ford download protocol. */
-    uint32_t ServeDownload(uint8_t* dst, uint32_t max) {
-        uint32_t got = 0;
-        switch (dl_) {
-            case DlPhase::kTxnInfo: got = SendTxnInfo(dst, max); break;
-            case DlPhase::kImgHdr:  got = SendImgHdr(dst, max);  break;
-            case DlPhase::kCat:     got = SendCat(dst, max);     break;
-            case DlPhase::kSegment: got = SendSeg(dst, max);     break;
-            default:                return 0;   /* download complete */
-        }
-        if (got) MarkTx();
-        return got;
+void FordSyncGen2UsbFlasher::SendTxnInfo(std::vector<uint8_t>& out) {
+    const SecHeader& sec = sec_.Header();
+    out.assign(60, 0u);
+    uint8_t* dst = out.data();
+    Put32(dst + 0x00, kFordSig);
+    Put32(dst + 0x04, 60);
+    Put32(dst + 0x0C, sec.file_size);
+    Put32(dst + 0x10, sec.chunk_stride);
+    Put32(dst + 0x14, 1);
+    Put32(dst + 0x18, 0);
+    dl_ = DlPhase::kImgHdr;
+    LOG(UsbOtg, "[USBHOST] sent TransactionInfo (download+flash, SegSize=0x%X ImageSize=0x%X)\n", sec.chunk_stride,
+        sec.file_size);
+}
+
+void FordSyncGen2UsbFlasher::SendImgHdr(std::vector<uint8_t>& out) {
+    ReadPackage(0, out, static_cast<uint32_t>(kImageHeaderBytes));
+    const SecHeader& sec = sec_.Header();
+    cat_off_       = sec.pkcs7_off;
+    cat_remaining_ = sec.cat_len;
+    seg_remaining_ = sec.sgm_size;
+    dl_            = DlPhase::kCat;
+    LOG(UsbOtg, "[USBHOST] sent image header (ImageType=0x%X CAT@0x%llX len=0x%X)\n", sec.image_type,
+        static_cast<unsigned long long>(cat_off_), cat_remaining_);
+}
+
+void FordSyncGen2UsbFlasher::SendCat(std::vector<uint8_t>& out) {
+    const uint32_t n = std::min(kReceiveChunk, cat_remaining_);
+    ReadPackage(cat_off_, out, n);
+    cat_off_       += n;
+    cat_remaining_ -= n;
+    if (cat_remaining_ == 0) {
+        seg_off_      = cat_off_;
+        segment_left_ = sec_.Header().chunk_stride;
+        dl_           = DlPhase::kSegment;
+        LOG(UsbOtg, "[USBHOST] CAT sent -> segment phase (payload @0x%llX len=0x%X)\n",
+            static_cast<unsigned long long>(seg_off_), seg_remaining_);
     }
+}
 
-    /* 60-byte TransactionInfo (sub_8004FF60: gate sig + size==60; type@+0x18=0 =
-       download+flash). SegSize@+0x10 and ImageSize@+0xC are read from the `.sec`
-       image-header prefix (SegSize = chunk_stride@+0x28, ImageSize = SEC size@+0x18);
-       SegPerTR@+0x14=1 -> one chunk per transfer = chunk_count downloads. */
-    uint32_t SendTxnInfo(uint8_t* dst, uint32_t max) {
-        if (max < 60) return 0;
-        const SecHeader& sec = emu_.Get<SecFlash>().Header();
-        std::memset(dst, 0, 60);
-        Put32(dst + 0x00, kFordSig);
-        Put32(dst + 0x04, 60);
-        Put32(dst + 0x0C, sec.file_size);
-        Put32(dst + 0x10, sec.chunk_stride);
-        Put32(dst + 0x14, 1);
-        Put32(dst + 0x18, 0);
-        dl_ = DlPhase::kImgHdr;
-        LOG(UsbOtg, "[USBHOST] sent TransactionInfo (download+flash, SegSize=0x%X ImageSize=0x%X)\n",
-            sec.chunk_stride, sec.file_size);
-        return 60;
+void FordSyncGen2UsbFlasher::SendSeg(std::vector<uint8_t>& out) {
+    const uint32_t n = std::min({kReceiveChunk, seg_remaining_, segment_left_});
+    ReadPackage(seg_off_, out, n);
+    seg_off_       += n;
+    seg_remaining_ -= n;
+    segment_left_  -= n;
+    if (segment_left_ == 0) segment_left_ = sec_.Header().chunk_stride;
+    if (seg_remaining_ == 0) {
+        dl_ = DlPhase::kDone;
+        LOG(UsbOtg, "[USBHOST] payload sent\n");
     }
-
-    /* 128-byte Ford image header = .sec[0:0x80] verbatim (sub_8004FF60 copies it to
-       the cache + gates ImageType@+8). Capture the CAT extent (start = HdrSize@+0xC,
-       len = CAT-recv@+0x20) for the stream that follows. */
-    uint32_t SendImgHdr(uint8_t* dst, uint32_t max) {
-        if (max < 0x80) return 0;
-        uint8_t hdr[0x80] = {0};
-        emu_.Get<SecFlash>().ReadRaw(0, hdr, sizeof(hdr));
-        std::memcpy(dst, hdr, 0x80);
-        const SecHeader& sec = emu_.Get<SecFlash>().Header();
-        cat_off_       = sec.pkcs7_off;
-        cat_remaining_ = sec.cat_len;
-        seg_remaining_ = sec.sgm_size;
-        dl_ = DlPhase::kCat;
-        LOG(UsbOtg, "[USBHOST] sent image header (ImageType=0x%X CAT@0x%llX len=0x%X)\n",
-            sec.image_type, static_cast<unsigned long long>(cat_off_), cat_remaining_);
-        return 0x80;
-    }
-
-    /* PKCS#7 CAT blob, streamed from .sec[cat_off_..] in the device's ≤0x1FFF recv
-       chunks (sub_8005CF00) until exhausted, then the segment phase. */
-    uint32_t SendCat(uint8_t* dst, uint32_t max) {
-        if (cat_remaining_ == 0) { dl_ = DlPhase::kSegment; return 0; }
-        const uint32_t n   = (max < cat_remaining_) ? max : cat_remaining_;
-        const uint32_t got = static_cast<uint32_t>(emu_.Get<SecFlash>().ReadRaw(cat_off_, dst, n));
-        cat_off_       += got;
-        cat_remaining_ -= got;
-        if (cat_remaining_ == 0) {
-            seg_off_ = cat_off_;   /* CAT ends exactly at payload_off */
-            dl_ = DlPhase::kSegment;
-            LOG(UsbOtg, "[USBHOST] CAT sent -> segment phase (payload @0x%llX len=0x%X)\n",
-                static_cast<unsigned long long>(seg_off_), seg_remaining_);
-        }
-        return got;
-    }
-
-    /* Image payload = .sec[payload_off : EOF] (SGMSize bytes = the 251 signed
-       segments), streamed in the device's ≤0x1FFF recv chunks. The flasher verifies
-       each (software MinCrypt) then programs it into the NAND via the NFC. */
-    uint32_t SendSeg(uint8_t* dst, uint32_t max) {
-        if (seg_remaining_ == 0) { dl_ = DlPhase::kDone; return 0; }
-        const uint32_t n   = (max < seg_remaining_) ? max : seg_remaining_;
-        const uint32_t got = static_cast<uint32_t>(emu_.Get<SecFlash>().ReadRaw(seg_off_, dst, n));
-        seg_off_       += got;
-        seg_remaining_ -= got;
-        if (seg_remaining_ == 0) { dl_ = DlPhase::kDone; LOG(UsbOtg, "[USBHOST] payload sent\n"); }
-        return got;
-    }
-
-    Step     step_          = Step::kIdle;
-    uint16_t conf_total_    = 0;
-    DlPhase  dl_            = DlPhase::kNone;
-    uint64_t cat_off_       = 0;
-    uint32_t cat_remaining_ = 0;
-    uint64_t seg_off_       = 0;
-    uint32_t seg_remaining_ = 0;
-};
-
-}  /* namespace */
-
-REGISTER_SERVICE(FordSyncGen2UsbFlasher);
+}
 
 }

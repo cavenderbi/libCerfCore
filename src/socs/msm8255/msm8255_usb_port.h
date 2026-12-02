@@ -10,6 +10,7 @@ namespace cerfcore {
 enum class Msm8255UsbAttachment : uint8_t {
     kNone,
     kDedicatedCharger,
+    kStandardHostPort,
 };
 
 class Msm8255UsbPort : public Service {

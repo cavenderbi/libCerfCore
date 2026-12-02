@@ -27,13 +27,13 @@ enum class MachineObjectKind : uint8_t {
     kPointerFeature,
     kSharedFolder,
     kGuestAdditions,
-    kUsbFlasher,
     kMediaSocket,
     kCar,
     kVehicleController,
     kTemperatureSensor,
     kDiagnosticsChannel,
     kGuestCalibration,
+    kUsbPort,
 };
 
 struct ObjectIdentity {

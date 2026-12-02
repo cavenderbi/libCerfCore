@@ -31,8 +31,12 @@ public:
     bool OnBattery() const;
     bool OnExternalPower() const;
     bool Charging() const;
+    bool ExternalPowerLever() const { return !external_power_; }
     void SetChargePercent(int percent);
-    void SetOnBattery(bool on_battery);
+    bool SetOnBattery(bool on_battery);
+
+    void BindExternalPower(std::function<bool()> source) { external_power_ = std::move(source); }
+    void ExternalPowerChanged() { Propagate(); }
 
     void AddChangeListener(std::function<void()> cb) { on_change_.Add(std::move(cb)); }
 
@@ -44,6 +48,7 @@ private:
     void Propagate();
 
     CerfEmulator&         emu_;
+    std::function<bool()> external_power_;
     mutable std::mutex    mtx_;
     CallbackList<>        on_change_;
     bool                  on_battery_     = false;

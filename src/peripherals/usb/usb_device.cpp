@@ -24,6 +24,17 @@ constexpr size_t kSetupOffLength      = 6u;
 
 }
 
+void UsbDevice::ForEachDescriptor(const std::vector<uint8_t>& block,
+                                  const std::function<void(const uint8_t* descriptor, uint32_t length)>& visit) {
+    size_t at = 0u;
+    while (at + kDescOffType < block.size()) {
+        const uint32_t length = block[at + kDescOffLength];
+        if (length <= kDescOffType || at + length > block.size()) return;
+        visit(block.data() + at, length);
+        at += length;
+    }
+}
+
 bool UsbDevice::SelfPowered() {
     std::vector<uint8_t> config;
     if (!GetDescriptor(kDescConfiguration, 0u, 0u, config) || config.size() <= kConfigOffAttributes) return false;

@@ -82,6 +82,12 @@ uint32_t ChipIdeaUsbCore::Reg(uint32_t off) const { return block_[off >> 2]; }
 
 uint32_t& ChipIdeaUsbCore::At(uint32_t off) { return block_[off >> 2]; }
 
+void ChipIdeaUsbCore::SetBits(uint32_t off, uint32_t bits) { At(off) |= bits; }
+
+void ChipIdeaUsbCore::ClearBits(uint32_t off, uint32_t bits) { At(off) &= ~bits; }
+
+void ChipIdeaUsbCore::Store(uint32_t off, uint32_t value) { At(off) = value; }
+
 bool ChipIdeaUsbCore::IsEndptCtrl(uint32_t off) {
     return off >= kEndptCtrl0 && off < kEndptCtrl0 + 4u * kEndpoints && (off & 3u) == 0u;
 }

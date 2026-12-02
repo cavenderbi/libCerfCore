@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace cerfcore {
@@ -34,6 +35,7 @@ public:
     static constexpr uint8_t kReqRecipDevice     = 0x00u;
     static constexpr uint8_t kReqRecipInterface  = 0x01u;
     static constexpr uint8_t kReqRecipEndpoint   = 0x02u;
+    static constexpr uint8_t kReqRecipOther      = 0x03u;
 
     /* USB 2.0 Spec Table 9-4 (p251): Standard Request Codes. */
     static constexpr uint8_t kReqGetStatus        = 0u;
@@ -50,6 +52,7 @@ public:
     static constexpr uint8_t kDescDevice        = 1u;
     static constexpr uint8_t kDescConfiguration = 2u;
     static constexpr uint8_t kDescString        = 3u;
+    static constexpr uint8_t kDescInterface     = 4u;
     static constexpr uint8_t kDescEndpoint      = 5u;
     static constexpr uint8_t kDescDeviceQualifier         = 6u;
     static constexpr uint8_t kDescOtherSpeedConfiguration = 7u;
@@ -61,6 +64,29 @@ public:
     static constexpr uint32_t kDevDescOffBcdDevice   = 12u;
     static constexpr uint32_t kCfgDescSize           = 9u;
     static constexpr uint32_t kCfgDescOffTotalLength = 2u;
+
+    static constexpr uint32_t kDescOffLength          = 0u;
+    static constexpr uint32_t kDescOffType            = 1u;
+    static constexpr uint32_t kIfDescOffNumber        = 2u;
+    static constexpr uint32_t kIfDescOffAlternate     = 3u;
+    static constexpr uint32_t kIfDescOffClass         = 5u;
+    static constexpr uint32_t kIfDescOffSubClass      = 6u;
+    static constexpr uint32_t kIfDescOffProtocol      = 7u;
+    static constexpr uint32_t kIfDescSize             = 9u;
+    static constexpr uint32_t kEpDescOffAddress       = 2u;
+    static constexpr uint32_t kEpDescOffAttributes    = 3u;
+    static constexpr uint32_t kEpDescOffMaxPacket     = 4u;
+    static constexpr uint32_t kEpDescSize             = 7u;
+    static constexpr uint8_t  kEpAddressIn            = 0x80u;
+    static constexpr uint8_t  kEpAddressNumberMask    = 0x0Fu;
+    static constexpr uint8_t  kEpAttrTransferTypeMask = 0x03u;
+    static constexpr uint8_t  kEpAttrControl          = 0x00u;
+    static constexpr uint8_t  kEpAttrIsochronous      = 0x01u;
+    static constexpr uint8_t  kEpAttrBulk             = 0x02u;
+    static constexpr uint16_t kEpMaxPacketMask        = 0x07FFu;
+
+    static void ForEachDescriptor(const std::vector<uint8_t>& block,
+                                  const std::function<void(const uint8_t* descriptor, uint32_t length)>& visit);
 
     /* USB 2.0 Spec Table 9-6 (p252): Standard Feature Selectors. */
     static constexpr uint16_t kFeatureEndpointHalt = 0u;

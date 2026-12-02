@@ -52,7 +52,13 @@ struct SerialLinkFacts {
     bool operator==(const SerialLinkFacts&) const = default;
 };
 
-using CardFacts = std::variant<NoCardFacts, StorageCardFacts, NetworkCardFacts, SerialLinkFacts>;
+struct UsbIpLinkFacts {
+    std::string address;
+
+    bool operator==(const UsbIpLinkFacts&) const = default;
+};
+
+using CardFacts = std::variant<NoCardFacts, StorageCardFacts, NetworkCardFacts, SerialLinkFacts, UsbIpLinkFacts>;
 
 struct InsertedItem {
     std::string type_id;

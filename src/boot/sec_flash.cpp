@@ -22,19 +22,19 @@ bool SecFlash::ShouldRegister() {
 }
 
 void SecFlash::OnReady() {
-    const auto&       cfg  = emu_.Get<DeviceConfig>();
-    const std::string path = ResolveDeviceFile(cfg.device_name, cfg.rom_primary);
+    const auto& cfg = emu_.Get<DeviceConfig>();
+    path_           = ResolveDeviceFile(cfg.device_name, cfg.rom_primary);
 
-    if (!mf_.Open(path)) {
-        LOG(Caution, "SecFlash: failed to map %s\n", path.c_str());
+    if (!mf_.Open(path_)) {
+        LOG(Caution, "SecFlash: failed to map %s\n", path_.c_str());
         return;
     }
     if (!sec_.Open(mf_)) {
-        LOG(Caution, "SecFlash: %s is not a valid .sec container\n", path.c_str());
+        LOG(Caution, "SecFlash: %s is not a valid .sec container\n", path_.c_str());
         return;
     }
     LOG(Boot, "SecFlash: %s - %u chunks, %.1f MB de-chunked flash\n",
-        path.c_str(), sec_.Header().chunk_count,
+        path_.c_str(), sec_.Header().chunk_count,
         double(FlashSize()) / 1024.0 / 1024.0);
 }
 

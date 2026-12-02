@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace cerfcore {
 
@@ -18,22 +19,17 @@ public:
     bool ShouldRegister() override;
     void OnReady() override;
 
-    bool             IsPresent() const { return sec_.IsValid(); }
-    const SecHeader& Header()    const { return sec_.Header(); }
+    bool               IsPresent() const { return sec_.IsValid(); }
+    const SecHeader&   Header()    const { return sec_.Header(); }
+    const std::string& Path()      const { return path_; }
     uint64_t FlashSize() const { return sec_.FlashSize(mf_); }
 
     size_t ReadFlash(uint64_t flash_off, void* dst, size_t len) {
         return sec_.ReadFlash(mf_, flash_off, dst, len);
     }
 
-    /* Raw `.sec` package bytes + size - the payload the SBOOT USB flasher
-       downloads, distinct from the de-chunked NAND ReadFlash above. */
-    uint64_t FileSize() const { return mf_.Size(); }
-    size_t   ReadRaw(uint64_t file_off, void* dst, size_t len) {
-        return mf_.Read(file_off, dst, len);
-    }
-
 private:
+    std::string  path_;
     MappedFile   mf_;
     SecContainer sec_;
 };

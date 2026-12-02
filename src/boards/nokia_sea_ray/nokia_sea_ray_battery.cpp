@@ -5,6 +5,7 @@
 #include <cerfcore/host/battery.h>
 #include <cerfcore/host/machine_object_tree.h>
 #include "nokia_sea_ray_family_id.h"
+#include "nokia_sea_ray_usb_connector.h"
 
 #include <cstdint>
 #include <utility>
@@ -26,11 +27,17 @@ public:
         return emu_.Get<BoardContext>().GetBoardFamilyId() == BoardFamilyId::NokiaSeaRay;
     }
 
-    void OnReady() override { emu_.Get<MachineObjectTree>().Add(&battery_); }
+    void OnReady() override {
+        connector_ = &emu_.Get<NokiaSeaRayUsbConnector>();
+        battery_.BindExternalPower([this] { return ExternalPower(); });
+        connector_->AddChangeListener([this] { battery_.ExternalPowerChanged(); });
+        connector_->PlugCharger();
+        emu_.Get<MachineObjectTree>().Add(&battery_);
+    }
 
     int  ChargePercent() const override { return battery_.ChargePercent(); }
-    bool ExternalPower() const override { return battery_.OnExternalPower(); }
-    bool Charging() const override { return battery_.Charging(); }
+    bool ExternalPower() const override { return connector_->Cable() != UsbCable::kNone; }
+    bool Charging() const override { return Battery::ChargingAt(ExternalPower(), battery_.ChargePercent()); }
 
     uint32_t VoltageMv() const override {
         const uint32_t span = kVoltageMaxDesignMv - kVoltageMinDesignMv;
@@ -43,12 +50,11 @@ public:
 
     uint32_t DesignCapacityMah() const override { return kDesignCapacityMah; }
 
-    void AddChangeListener(std::function<void()> fn) override {
-        battery_.AddChangeListener(std::move(fn));
-    }
+    void AddChangeListener(std::function<void()> fn) override { battery_.AddChangeListener(std::move(fn)); }
 
 private:
-    Battery battery_{emu_};
+    Battery                  battery_{emu_};
+    NokiaSeaRayUsbConnector* connector_ = nullptr;
 };
 
 }

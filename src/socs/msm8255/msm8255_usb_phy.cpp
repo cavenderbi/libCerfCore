@@ -50,8 +50,7 @@ void Msm8255UsbPhy::PowerOn() {
 
 bool Msm8255UsbPhy::SetAttachment(Msm8255UsbAttachment attachment) {
     attachment_ = attachment;
-    return SetVbus(attachment == Msm8255UsbAttachment::kDedicatedCharger ? UlpiVbus::kVbusValid
-                                                                         : UlpiVbus::kBelowSessionEnd);
+    return SetVbus(attachment == Msm8255UsbAttachment::kNone ? UlpiVbus::kBelowSessionEnd : UlpiVbus::kVbusValid);
 }
 
 bool Msm8255UsbPhy::DetectorEnabled() const {
@@ -71,6 +70,7 @@ uint8_t Msm8255UsbPhy::LineState() const {
     const uint8_t pulled = (func & kXcvrSelectMask) == kXcvrLowSpeed ? kLineDm : kLineDp;
     if (attachment_ == Msm8255UsbAttachment::kDedicatedCharger) return pullup ? kLineDp | kLineDm : 0u;
     if (pullup) return pulled;
+    if (attachment_ == Msm8255UsbAttachment::kStandardHostPort) return 0u;
     return ContactSourceOn() ? kLineDp : 0u;
 }
 

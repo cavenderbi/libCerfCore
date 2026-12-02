@@ -65,6 +65,7 @@ public:
     static constexpr uint32_t kUsbstsUi       = 1u << 0;
     static constexpr uint32_t kUsbstsUei      = 1u << 1;
     static constexpr uint32_t kUsbstsPci      = 1u << 2;
+    static constexpr uint32_t kUsbstsSli      = 1u << 8;
     static constexpr uint32_t kUsbstsUlpii    = 1u << 10;
     static constexpr uint32_t kUsbstsHalted   = 1u << 12;
     static constexpr uint32_t kUsbstsReclaim  = 1u << 13;
@@ -125,6 +126,9 @@ public:
     void Rescale();
 
     uint32_t Reg(uint32_t off) const;
+    void     SetBits(uint32_t off, uint32_t bits);
+    void     ClearBits(uint32_t off, uint32_t bits);
+    void     Store(uint32_t off, uint32_t value);
     bool     DeviceMode() const;
     bool     HostMode() const;
 

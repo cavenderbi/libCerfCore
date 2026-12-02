@@ -4,26 +4,24 @@
 #include "../../peripherals/usb/usb_host_port.h"
 #include "../../execution/guest_cycle_clock.h"
 #include "../chipidea_usb_core.h"
+#include "../chipidea_usb_device.h"
 #include "../freescale_usb_frame_index.h"
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace cerfcore {
 
-class Imx51UsbDeviceTransfers;
+class DeferredJobs;
 class Imx51UsbTransceiverClocks;
 class UlpiPhy;
-class UsbDeviceHost;
 enum class FreescaleLowPowerMode : uint8_t;
 
-/* i.MX51 USBOH3 (MCIMX51RM Ch 60, base 0x73F80000): OAL PHY config block plus
-   the four ChipIdea/EHCI cores. Core 0 (OTG) runs in device mode for the SBOOT
-   flasher; CERF is the always-present host and drives the device controller's
-   dQH/dTD engine through a registered UsbDeviceHost. */
-class Imx51Usboh3 : public Peripheral, public UsbHostPortHost {
+class Imx51Usboh3 : public Peripheral, public UsbHostPortHost, private ChipIdeaUsbDeviceOwner {
 public:
     using Peripheral::Peripheral;
 
@@ -42,13 +40,8 @@ public:
     void RestoreState(StateReader& r) override;
     void PostRestore() override;
 
-    void RegisterDeviceHost(UsbDeviceHost* host);
-
-    /* Host->device EP0 control SETUP: write the 8-byte packet into the EP0-OUT
-       dQH set-up buffer and raise the setup interrupt. */
-    void DeliverSetup(const uint8_t setup[8]);
-
-    UsbHostPort& OtgHostRootPort() { return otg_host_root_port_; }
+    UsbDevicePort& DevicePort() { return device_; }
+    UsbHostPort&   OtgHostRootPort() { return otg_host_root_port_; }
     std::unique_lock<std::mutex> LockHostPort() { return std::unique_lock(async_schedule_mtx_); }
 
     void OnPortConnectChanged(int port_index) override;
@@ -59,6 +52,7 @@ private:
     static constexpr uint32_t kNonCore     = 0x00000800u;   /* control block start */
     static constexpr uint32_t kCores       = kNonCore / kCoreSpan;
     static constexpr uint32_t kCoreWords   = kCoreSpan / 4u;
+    static constexpr uint32_t kDeviceAddressReserved = 0x01FFFFFFu;
 
     static ChipIdeaUsbCoreKind CoreKind(uint32_t core);
 
@@ -67,14 +61,15 @@ private:
     void     RefreshTransceiverClocks(FreescaleLowPowerMode mode);
     bool     Core0IsDevice() const;
     uint32_t ReadLocked(uint32_t off);
+    bool     WriteLocked(uint32_t off, uint32_t value);
+    std::optional<bool> WriteDeviceRegister(uint32_t coff, uint32_t value);
+    std::mutex& DeviceLock() const override { return async_schedule_mtx_; }
+    void        DeviceInterruptsChanged() override { RefreshDeviceIrq(); }
     void     WriteCoreFrameReg(uint32_t off, uint32_t value);
     void     RefreshDeviceIrq();
     void     ApplyFrameRole(uint32_t core);
     void     ArmFrameIrq();
     void     OnFrameIrqEvent();
-
-    uint32_t DqhBase() const;
-    void     ExecutePrime(uint32_t prime_bits);
 
     void WritePortsc(uint32_t core, uint32_t value);
     void ExecuteAsyncSchedule();
@@ -86,9 +81,8 @@ private:
     void OnCpuRateChanged();
     void ArmNextFrame();
 
-    Imx51UsbDeviceTransfers*   transfers_ = nullptr;
     Imx51UsbTransceiverClocks* transceiver_clocks_ = nullptr;
-    bool                       reset_seen_ = false;
+    DeferredJobs*              jobs_               = nullptr;
 
     UsbHostPort otg_host_root_port_{*this, 0};
 
@@ -99,8 +93,9 @@ private:
         ChipIdeaUsbCore(emu_, &regs_[1u * kCoreWords], CoreKind(1u), nullptr),
         ChipIdeaUsbCore(emu_, &regs_[2u * kCoreWords], CoreKind(2u), nullptr),
         ChipIdeaUsbCore(emu_, &regs_[3u * kCoreWords], CoreKind(3u), nullptr)};
+    ChipIdeaUsbDevice  device_{emu_, cores_[0], kDeviceAddressReserved, *this};
 
-    std::mutex              async_schedule_mtx_;
+    mutable std::mutex      async_schedule_mtx_;
     GuestCycleClock*        clock_ = nullptr;
     GuestCycleClock::Event* frame_event_ = nullptr;
     GuestCycleClock::Event* irq_event_   = nullptr;

@@ -58,7 +58,6 @@ constexpr uint32_t kLevelFullFromMv = 4200u;
 constexpr uint32_t kUiEventStub = 0u;
 
 constexpr uint32_t kBatteryClassMax = 2u;
-constexpr uint32_t kHalfMax         = 0xFFFFu;
 
 constexpr uint32_t kWord = 4u;
 
@@ -89,8 +88,7 @@ public:
     using Msm8255RpcServer::Msm8255RpcServer;
 
     bool ShouldRegister() override {
-        auto* bd = emu_.TryGet<BoardContext>();
-        return bd && bd->GetSocId() == SocId::Msm8255;
+        return emu_.Get<BoardContext>().GetSocId() == SocId::Msm8255;
     }
 
     void OnReady() override {
@@ -100,7 +98,6 @@ public:
             usb_type_       = kUsbChgNone;
             usb_current_ma_ = 0u;
             battery_class_  = 0u;
-            reported_temp_  = 0u;
         });
     }
 
@@ -117,14 +114,12 @@ public:
         w.Write<uint32_t>("chg_usb_type", usb_type_);
         w.Write<uint32_t>("chg_usb_current_ma", usb_current_ma_);
         w.Write<uint32_t>("chg_battery_class", battery_class_);
-        w.Write<uint32_t>("chg_reported_temp", reported_temp_);
     }
 
     void RestoreState(StateReader& r) override {
         r.Read("chg_usb_type", usb_type_);
         r.Read("chg_usb_current_ma", usb_current_ma_);
         r.Read("chg_battery_class", battery_class_);
-        r.Read("chg_reported_temp", reported_temp_);
     }
 
 private:
@@ -137,7 +132,6 @@ private:
     uint32_t     usb_type_        = kUsbChgNone;
     uint32_t     usb_current_ma_  = 0u;
     uint32_t     battery_class_   = 0u;
-    uint32_t     reported_temp_   = 0u;
 };
 
 uint32_t Msm8255ChgRemoteServer::AnswerCall(const uint8_t* payload, uint32_t size,
@@ -182,12 +176,11 @@ uint32_t Msm8255ChgRemoteServer::AnswerCall(const uint8_t* payload, uint32_t siz
         return codec.WriteAcceptedReply(reply, nullptr, 0u);
     }
     case kProcBatteryTemperature: {
-        const uint32_t temp = OneArg(call, size);
-        if (temp > kHalfMax) {
-            emu_.Get<Fatal>().Die(
-                "msm8255 chg remote server: battery temperature word 0x%08X", temp);
+        const int32_t temp = static_cast<int32_t>(OneArg(call, size));
+        if (temp < INT16_MIN || temp > INT16_MAX) {
+            emu_.Get<Fatal>().Die("msm8255 chg remote server: battery temperature word 0x%08X",
+                                  static_cast<uint32_t>(temp));
         }
-        reported_temp_ = temp;
         return codec.WriteAcceptedReply(reply, nullptr, 0u);
     }
     default:
@@ -222,7 +215,7 @@ uint32_t Msm8255ChgRemoteServer::AnswerGeneralStatus(const Msm8255OncrpcCall& ca
 
     const bool     charger  = battery_->ExternalPower();
     const uint32_t mv       = battery_->VoltageMv();
-    const uint32_t temp     = static_cast<uint32_t>(battery_->TemperatureCelsius()) & kHalfMax;
+    const uint32_t temp     = static_cast<uint32_t>(battery_->TemperatureCelsius());
     const uint32_t charging = charger && battery_->Charging() ? 1u : 0u;
 
     const uint32_t results[kStatusWords] = {

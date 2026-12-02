@@ -1,7 +1,6 @@
 #include "../../peripherals/usb/usb_state.h"
 #include "imx51_usboh3.h"
-#include "imx51_usb_device_transfers.h"
-#include "usb_device_host.h"
+#include "../../core/deferred_jobs.h"
 
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/core/fatal.h>
@@ -40,9 +39,6 @@ constexpr uint32_t kOffHccparams = kOffCaplen + 0x08u;
 constexpr uint32_t kHccparamsBorn = 0x00000006u;
 constexpr uint32_t kUsbcmdBorn    = 0x00080B00u;
 
-constexpr uint32_t kPortscDevAttached =
-    Ci::kPortscCcs | Ci::kPortscPe | Ci::kPortscPp | Ci::kPortscHsp | Ci::kPortscPspdHs;
-
 constexpr uint32_t kOffOtgMirror = 0x00000804u;
 constexpr uint32_t kMirrorUlpiPhyClock = 1u << 7;
 constexpr uint32_t kMirrorUtmiPhyClock = 1u << 8;
@@ -53,7 +49,7 @@ constexpr uint32_t kPhyCtrl0Born = 0x80001400u;
 
 /* USBSTS device interrupt bits (MCIMX51RM Ch 60, p2896-2897). */
 constexpr uint32_t kStsUri = 1u << 6;   /* USB reset received */
-constexpr uint32_t kDevIntBits = Ci::kUsbstsUi | Ci::kUsbstsUei | Ci::kUsbstsPci | kStsUri;
+constexpr uint32_t kDevIntBits = Ci::kUsbstsUi | Ci::kUsbstsUei | Ci::kUsbstsPci | kStsUri | Ci::kUsbstsSli;
 constexpr uint32_t kFrameStatusBits =
     FreescaleUsbFrameIndex::kStsSri | FreescaleUsbFrameIndex::kStsFri;
 /* MCIMX51RM Table 60-2 (pages 60-7 / 60-8): USBCMD / USBSTS / USBINTR at Host1 + 0x340, Host2
@@ -80,8 +76,7 @@ ChipIdeaUsbCoreKind Imx51Usboh3::CoreKind(uint32_t core) {
 }
 
 bool Imx51Usboh3::ShouldRegister() {
-    auto* bd = emu_.TryGet<BoardContext>();
-    return bd && bd->GetSocId() == SocId::Imx51;
+    return emu_.Get<BoardContext>().GetSocId() == SocId::Imx51;
 }
 
 void Imx51Usboh3::OnReady() {
@@ -92,7 +87,8 @@ void Imx51Usboh3::OnReady() {
         cores_[core].Attach();
     }
     emu_.Get<PeripheralDispatcher>().Register(this);
-    transfers_   = &emu_.Get<Imx51UsbDeviceTransfers>();
+    device_.Attach();
+    jobs_        = &emu_.Get<DeferredJobs>();
     clock_       = &emu_.Get<GuestCycleClock>();
     frame_event_ = clock_->Add([this] { OnScheduleTimer(); });
     irq_event_   = clock_->Add([this] { OnFrameIrqEvent(); });
@@ -105,12 +101,15 @@ void Imx51Usboh3::OnReady() {
     clock_->RegisterRateListener([this] { OnCpuRateChanged(); });
     /* MCIMX51RM Table 54-10: system_rst_b "Resets functional modules" in every reset row. */
     emu_.Get<GuestCpuReset>().RegisterResetListener([this](ResetLineKind kind) {
-        std::lock_guard<std::mutex> lk(async_schedule_mtx_);
-        if (kind == ResetLineKind::Rtc) {
-            if (UsbDevice* dev = otg_host_root_port_.Device()) dev->ResetToDefault();
+        {
+            std::lock_guard<std::mutex> lk(async_schedule_mtx_);
+            if (kind == ResetLineKind::Rtc) {
+                if (UsbDevice* dev = otg_host_root_port_.Device()) dev->ResetToDefault();
+            }
+            ResetController();
+            RefreshDeviceIrq();
         }
-        ResetController();
-        RefreshDeviceIrq();
+        device_.NotifyChange();
     });
     ResetController();
 }
@@ -123,8 +122,8 @@ void Imx51Usboh3::ResetController() {
         regs_[(core + kOffHccparams) >> 2] = kHccparamsBorn;
         cores_[core / kCoreSpan].PowerOn();
     }
+    device_.Reset();
     regs_[kOffPhyCtrl0 >> 2]  = kPhyCtrl0Born;
-    reset_seen_ = false;
     frame_index_.ResetAll();
     clock_->Disarm(irq_event_);
     frames_running_ = false;
@@ -137,7 +136,7 @@ void Imx51Usboh3::ResetCore(uint32_t core) {
     frame_index_.Reset(core);
     cores_[core].ControllerReset();
     if (core != kOtgCoreIndex) return;
-    reset_seen_ = false;
+    device_.Reset();
     if (otg_host_root_port_.IsConnected()) OnPortConnectChanged(0);
 }
 
@@ -212,10 +211,6 @@ uint32_t Imx51Usboh3::ReadWord(uint32_t addr) {
 }
 
 uint32_t Imx51Usboh3::ReadLocked(uint32_t off) {
-    /* Device mode (core0): CERF is the always-present host, so PORTSC1 reflects a
-       connected, enabled, high-speed device port (sub_8005D97C polls it). */
-    if (off == Ci::kPortsc && Core0IsDevice())
-        return cores_[kOtgCoreIndex].Portsc() | kPortscDevAttached;
     if (off == kOffOtgMirror) {
         uint32_t value = cores_[kOtgCoreIndex].OtgMirror();
         if (cores_[kOtgCoreIndex].UlpiClockRuns()) value |= kMirrorUlpiPhyClock;
@@ -253,8 +248,37 @@ void Imx51Usboh3::WriteCoreFrameReg(uint32_t off, uint32_t value) {
 }
 
 void Imx51Usboh3::WriteWord(uint32_t addr, uint32_t value) {
-    std::lock_guard<std::mutex> lk(async_schedule_mtx_);
-    const uint32_t off = addr - kBase;
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lk(async_schedule_mtx_);
+        changed = WriteLocked(addr - kBase, value);
+    }
+    if (changed) device_.NotifyChange();
+}
+
+std::optional<bool> Imx51Usboh3::WriteDeviceRegister(uint32_t coff, uint32_t value) {
+    switch (coff) {
+    case Ci::kEndptSetupStat:
+        cores_[kOtgCoreIndex].ClearOnWrite(coff, value);
+        return true;
+    case Ci::kEndptComplete:
+        cores_[kOtgCoreIndex].ClearOnWrite(coff, value);
+        return false;
+    case Ci::kEndptPrime:
+        device_.WritePrime(value);
+        return true;
+    case Ci::kEndptFlush:
+        device_.WriteFlush(value);
+        return true;
+    case Ci::kPeriodicList:
+        device_.WriteDeviceAddress(value);
+        return false;
+    default:
+        return std::nullopt;
+    }
+}
+
+bool Imx51Usboh3::WriteLocked(uint32_t off, uint32_t value) {
     if (off < kNonCore) {
         const uint32_t coff = off % kCoreSpan;
         const bool core0_dev = off < kCoreSpan && Core0IsDevice();
@@ -262,61 +286,41 @@ void Imx51Usboh3::WriteWord(uint32_t addr, uint32_t value) {
             cores_[kOtgCoreIndex].WriteOtgsc(value);
             RefreshDeviceIrq();
             ArmFrameIrq();
-            return;
+            return false;
         }
         WriteCoreFrameReg(off, value);
-        if (coff == Ci::kFrindex) return;
+        if (coff == Ci::kFrindex) return false;
         if (coff == Ci::kUsbcmd) {
-            const uint32_t core = off / kCoreSpan;
-            const uint32_t old  = regs_[off >> 2];
+            const uint32_t core   = off / kCoreSpan;
+            const bool     pulled = core == kOtgCoreIndex && device_.PullUpLocked();
             cores_[core].WriteUsbcmd(value);
             if (cores_[core].ResetPending()) ResetCore(core);
             value = regs_[off >> 2];
             frame_index_.SetFrameListSize(core, FreescaleUsbFrameIndex::FrameListSizeCode(value));
             ApplyFrameRole(core);
             RefreshTransceiverClocks(FreescaleLowPowerMode::kRun);
-            if (core0_dev && (value & Ci::kUsbcmdRunStop) && !(old & Ci::kUsbcmdRunStop))
-                regs_[Ci::kUsbsts >> 2] |= kStsUri | Ci::kUsbstsPci;
+            if (pulled && !device_.PullUpLocked()) device_.Detach();
             if (off < kCoreSpan) UpdateScheduleTimer();
             RefreshDeviceIrq();
             ArmFrameIrq();
-            return;
+            return core == kOtgCoreIndex && pulled != device_.PullUpLocked();
         }
         if (coff == Ci::kUsbsts) {
-            const uint32_t old = regs_[off >> 2];
             cores_[off / kCoreSpan].WriteUsbsts(value);
             frame_index_.ClearStatus(off / kCoreSpan,
                                      value & kFrameStatusBits);
             RefreshDeviceIrq();
-            if (core0_dev && (old & kStsUri) && (value & kStsUri)) reset_seen_ = true;
             ArmFrameIrq();
-            return;
+            return false;
         }
         if (coff == Ci::kUsbintr) {
             regs_[off >> 2] = value;
             RefreshDeviceIrq();
             ArmFrameIrq();
-            return;
+            return false;
         }
-        if (core0_dev && (coff == Ci::kEndptSetupStat || coff == Ci::kEndptComplete)) {
-            cores_[kOtgCoreIndex].ClearOnWrite(coff, value);
-            return;
-        }
-        if (core0_dev && coff == Ci::kEndptPrime) {
-            ExecutePrime(value);
-            regs_[off >> 2] = 0;         /* prime self-clears once serviced */
-            return;
-        }
-        if (core0_dev && coff == Ci::kEndptFlush) {
-            regs_[off >> 2] = 0;
-            /* The reset handler's ENDPTFLUSH is the first one after URI; by here
-               it has already cleared ENDPTSETUPSTAT, so the host can deliver its
-               first SETUP and it will survive to the next ISR. */
-            if (reset_seen_) {
-                reset_seen_ = false;
-                if (UsbDeviceHost* host = transfers_->Host()) host->OnDeviceReset();
-            }
-            return;
+        if (core0_dev) {
+            if (const std::optional<bool> changed = WriteDeviceRegister(coff, value)) return *changed;
         }
         if (coff == Ci::kUlpiViewport) {
             if (!cores_[off / kCoreSpan].WriteViewport(value))
@@ -324,40 +328,40 @@ void Imx51Usboh3::WriteWord(uint32_t addr, uint32_t value) {
                                       off / kCoreSpan, value);
             RefreshTransceiverClocks(FreescaleLowPowerMode::kRun);
             RefreshDeviceIrq();
-            return;
+            return false;
         }
         if (coff == Ci::kPortsc) {
             WritePortsc(off / kCoreSpan, value);
             RefreshTransceiverClocks(FreescaleLowPowerMode::kRun);
-            return;
+            return false;
         }
         if (coff == Ci::kListAddr) {
             cores_[off / kCoreSpan].WriteListAddr(value);
-            return;
+            return false;
         }
         if (off < kCoreSpan && ChipIdeaUsbCore::IsEndptCtrl(coff)) {
             cores_[kOtgCoreIndex].WriteEndptCtrl(ChipIdeaUsbCore::EndpointOf(coff), value);
-            return;
+            return false;
         }
         if (coff == Ci::kUsbmode) {
             cores_[off / kCoreSpan].WriteUsbmode(value);
-            if (off == Ci::kUsbmode) {
-                ApplyFrameRole(0u);
-                UpdateScheduleTimer();
-                RefreshDeviceIrq();
-                ArmFrameIrq();
-            }
-            return;
+            if (off != Ci::kUsbmode) return false;
+            ApplyFrameRole(0u);
+            UpdateScheduleTimer();
+            RefreshDeviceIrq();
+            ArmFrameIrq();
+            return true;
         }
     }
     if (off == kOffOtgMirror) {
         cores_[kOtgCoreIndex].WriteOtgMirror(value);
         RefreshDeviceIrq();
         ArmFrameIrq();
-        return;
+        return false;
     }
     regs_[off >> 2] = value;
     if (off == kOffPhyCtrl0 || off == kOffUsbCtrl1) RefreshTransceiverClocks(FreescaleLowPowerMode::kRun);
+    return false;
 }
 
 void Imx51Usboh3::SaveState(StateWriter& w) {
@@ -366,10 +370,9 @@ void Imx51Usboh3::SaveState(StateWriter& w) {
     for (const UlpiPhy* phy : phys_) {
         if (phy != nullptr) phy->SaveState(w);
     }
-    w.Write<uint8_t>("reset_seen", reset_seen_ ? 1 : 0);
     frame_index_.Save(w);
     cores_[kOtgCoreIndex].SaveState(w);
-    if (UsbDeviceHost* host = transfers_->Host()) host->SaveState(w);
+    device_.SaveState(w);
     otg_host_root_port_.SaveState(w);
 }
 void Imx51Usboh3::RestoreState(StateReader& r) {
@@ -378,24 +381,26 @@ void Imx51Usboh3::RestoreState(StateReader& r) {
     for (UlpiPhy* phy : phys_) {
         if (phy != nullptr) phy->RestoreState(r);
     }
-    uint8_t b = 0; r.Read("reset_seen", b); reset_seen_ = b != 0;
     frame_index_.Restore(r);
     cores_[kOtgCoreIndex].RestoreState(r);
-    if (UsbDeviceHost* host = transfers_->Host()) host->RestoreState(r);
+    device_.RestoreState(r);
     otg_host_root_port_.RestoreState(r);
     clock_->Disarm(frame_event_);
     clock_->Disarm(irq_event_);
 }
 
 void Imx51Usboh3::PostRestore() {
-    std::lock_guard<std::mutex> lk(async_schedule_mtx_);
-    otg_host_root_port_.PostRestore();
-    RefreshTransceiverClocks(FreescaleLowPowerMode::kRun);
-    RefreshDeviceIrq();
-    frames_running_ = false;
-    clock_->Disarm(frame_event_);
-    UpdateScheduleTimer();
-    ArmFrameIrq();
+    {
+        std::lock_guard<std::mutex> lk(async_schedule_mtx_);
+        otg_host_root_port_.PostRestore();
+        RefreshTransceiverClocks(FreescaleLowPowerMode::kRun);
+        RefreshDeviceIrq();
+        frames_running_ = false;
+        clock_->Disarm(frame_event_);
+        UpdateScheduleTimer();
+        ArmFrameIrq();
+    }
+    jobs_->PostToGuestThread([this] { device_.NotifyChange(); });
 }
 
 bool Imx51Usboh3::Core0IsDevice() const {
@@ -441,29 +446,6 @@ void Imx51Usboh3::OnFrameIrqEvent() {
     std::lock_guard<std::mutex> lk(async_schedule_mtx_);
     RefreshDeviceIrq();
     ArmFrameIrq();
-}
-
-uint32_t Imx51Usboh3::DqhBase() const {
-    return regs_[Ci::kListAddr >> 2];
-}
-
-void Imx51Usboh3::RegisterDeviceHost(UsbDeviceHost* host) {
-    transfers_->SetHost(host);
-}
-
-void Imx51Usboh3::DeliverSetup(const uint8_t setup[8]) {
-    if (!transfers_->WriteSetup(DqhBase(), setup)) return;
-    regs_[Ci::kEndptSetupStat >> 2] |= 1u;
-    regs_[Ci::kUsbsts >> 2] |= Ci::kUsbstsUi;
-    RefreshDeviceIrq();
-}
-
-void Imx51Usboh3::ExecutePrime(uint32_t prime_bits) {
-    const uint32_t done = transfers_->ExecutePrime(DqhBase(), prime_bits);
-    if (done == 0u) return;
-    regs_[Ci::kEndptComplete >> 2] |= done;
-    regs_[Ci::kUsbsts >> 2] |= Ci::kUsbstsUi;
-    RefreshDeviceIrq();
 }
 
 }
