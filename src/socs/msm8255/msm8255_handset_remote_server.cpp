@@ -58,9 +58,21 @@ constexpr uint32_t kRstHwTimerBit  = 1u << 17;
 constexpr uint32_t kHsPwrKey   = 0x6Fu;
 constexpr uint32_t kHsEndKey   = 0x51u;
 constexpr uint32_t kHsRelKey   = 0xFFu;
+constexpr uint32_t kHsStereoHeadsetKey = 0x82u;
+constexpr uint32_t kHsHeadsetSwitchKey = 0x84u;
+constexpr uint32_t kHsHeadphoneKey     = 0xF6u;
 constexpr uint32_t kKeyDataVer = 1u;
 
 constexpr int64_t kNsPerMs = 1000000;
+
+uint32_t AccessoryKey(HandsetAccessory accessory) {
+    switch (accessory) {
+    case HandsetAccessory::kHeadset:    return kHsStereoHeadsetKey;
+    case HandsetAccessory::kHeadphones: return kHsHeadphoneKey;
+    case HandsetAccessory::kNone:       break;
+    }
+    return 0u;
+}
 
 }
 
@@ -164,6 +176,8 @@ uint32_t Msm8255HandsetRemoteServer::AnswerSubscribe(uint32_t proc,
     s = Subscriber{1u, handle, callback, reply.self_pid, reply.peer_pid, reply.peer_cid};
     LOG(SocModem, "msm8255 handset remote server: subscribe service %u class %u host os %u "
                   "handle %u callback %u\n", srvc, id, host_os, handle, callback);
+    if (srvc == kSrvcRcvEvnt && accessory_ != HandsetAccessory::kNone) SendKeyEvent(AccessoryKey(accessory_), 0u);
+    if (srvc == kSrvcRcvEvnt && headset_button_down_) SendKeyEvent(kHsHeadsetSwitchKey, 0u);
     return kHsTrue;
 }
 
@@ -235,6 +249,22 @@ void Msm8255HandsetRemoteServer::ReportPowerKey(bool down) {
     }
 }
 
+void Msm8255HandsetRemoteServer::SetAccessory(HandsetAccessory accessory) {
+    if (accessory == accessory_) return;
+    if (headset_button_down_) ReportHeadsetButton(false);
+    if (accessory_ != HandsetAccessory::kNone) SendKeyEvent(kHsRelKey, AccessoryKey(accessory_));
+    accessory_ = accessory;
+    if (accessory_ != HandsetAccessory::kNone) SendKeyEvent(AccessoryKey(accessory_), 0u);
+}
+
+void Msm8255HandsetRemoteServer::ReportHeadsetButton(bool down) {
+    if (down == headset_button_down_) return;
+    if (down && accessory_ != HandsetAccessory::kHeadset) return;
+    headset_button_down_ = down;
+    if (down) SendKeyEvent(kHsHeadsetSwitchKey, 0u);
+    else      SendKeyEvent(kHsRelKey, kHsHeadsetSwitchKey);
+}
+
 void Msm8255HandsetRemoteServer::OnKeyThresholdExpired() {
     power_key_down_ = true;
     SendKeyEvent(kHsPwrKey, 0u);
@@ -264,6 +294,8 @@ void Msm8255HandsetRemoteServer::SaveState(StateWriter& w) {
     w.Write<uint32_t>("handset_key_threshold_ms", key_threshold_ms_);
     w.Write<uint8_t>("handset_end_key_down", end_key_down_ ? 1u : 0u);
     w.Write<uint8_t>("handset_power_key_down", power_key_down_ ? 1u : 0u);
+    w.Write<uint8_t>("handset_accessory", static_cast<uint8_t>(accessory_));
+    w.Write<uint8_t>("handset_headset_button_down", headset_button_down_ ? 1u : 0u);
 }
 
 void Msm8255HandsetRemoteServer::RestoreState(StateReader& r) {
@@ -283,6 +315,11 @@ void Msm8255HandsetRemoteServer::RestoreState(StateReader& r) {
     r.Read("handset_power_key_down", power_down);
     end_key_down_   = end_down != 0u;
     power_key_down_ = power_down != 0u;
+    uint8_t accessory = 0u, button_down = 0u;
+    r.Read("handset_accessory", accessory);
+    r.Read("handset_headset_button_down", button_down);
+    accessory_           = static_cast<HandsetAccessory>(accessory);
+    headset_button_down_ = button_down != 0u;
     clock_->Disarm(threshold_event_);
 }
 

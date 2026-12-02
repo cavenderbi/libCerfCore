@@ -1,6 +1,6 @@
 {
   "name": "Headset jack microphone input",
-  "supported": false,
+  "supported": true,
   "connections": [
     {
       "board_family_ids": [

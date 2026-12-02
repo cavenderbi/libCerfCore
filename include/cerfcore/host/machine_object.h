@@ -34,6 +34,7 @@ enum class MachineObjectKind : uint8_t {
     kDiagnosticsChannel,
     kGuestCalibration,
     kUsbPort,
+    kAudioJack,
 };
 
 struct ObjectIdentity {

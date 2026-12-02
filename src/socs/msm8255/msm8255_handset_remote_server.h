@@ -12,6 +12,8 @@ class StateReader;
 class StateWriter;
 struct Msm8255OncrpcRoute;
 
+enum class HandsetAccessory : uint8_t { kNone, kHeadset, kHeadphones };
+
 class Msm8255HandsetRemoteServer : public Msm8255RpcServer {
 public:
     using Msm8255RpcServer::Msm8255RpcServer;
@@ -33,6 +35,8 @@ public:
     void RestoreState(StateReader& r) override;
 
     void ReportPowerKey(bool down);
+    void SetAccessory(HandsetAccessory accessory);
+    void ReportHeadsetButton(bool down);
 
 private:
     struct Subscriber {
@@ -57,6 +61,8 @@ private:
     uint32_t                key_threshold_ms_ = 0u;
     bool                    end_key_down_     = false;
     bool                    power_key_down_   = false;
+    HandsetAccessory        accessory_        = HandsetAccessory::kNone;
+    bool                    headset_button_down_ = false;
 };
 
 }

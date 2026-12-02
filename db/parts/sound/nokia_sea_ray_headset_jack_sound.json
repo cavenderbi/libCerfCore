@@ -1,6 +1,6 @@
 {
   "name": "Headset jack audio output",
-  "supported": false,
+  "supported": true,
   "connections": [
     {
       "board_family_ids": [

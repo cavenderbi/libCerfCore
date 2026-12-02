@@ -72,6 +72,8 @@ public:
     void Down();
     void Up();
 
+    virtual bool Available() const { return true; }
+
     void RestoreObjectState(StateReader&) final;
 
 protected:
