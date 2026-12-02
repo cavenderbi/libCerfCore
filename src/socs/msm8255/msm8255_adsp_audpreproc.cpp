@@ -91,7 +91,7 @@ constexpr uint32_t kCfgDoneUnknownField = 0u;
 
 constexpr uint32_t kOffParamSampleRate = 0u;
 constexpr uint32_t kOffParamStereoMode = 1u;
-constexpr uint32_t kOffParamQuality    = 2u;
+constexpr uint32_t kOffParamEncoderWord = 2u;
 
 constexpr uint32_t kPreProcHalves = kIirHalves;
 
@@ -250,6 +250,7 @@ private:
 
     void EncCfg(const Msm8255AdspCommand& command, Stream& s) {
         s.enc_type = command.words[kOffEncType];
+        if ((s.enc_type & kEncodeEnable) == 0u) emu_.Get<Msm8255AudrecControl>().StopRecording(command.words[kOffStream]);
         Reply(kMsgEncCfgDone, {command.words[kOffStream], s.enc_type});
     }
 
@@ -274,7 +275,7 @@ private:
         if (activity == kRecordingOn) {
             recorder.StartRecording(stream, Msm8255AudrecEncoding{s.enc_type, s.params[kOffParamSampleRate],
                                                                   s.params[kOffParamStereoMode],
-                                                                  s.params[kOffParamQuality]});
+                                                                  s.params[kOffParamEncoderWord]});
         } else {
             recorder.StopRecording(stream);
         }

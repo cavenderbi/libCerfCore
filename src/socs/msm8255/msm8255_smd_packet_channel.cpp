@@ -1,6 +1,6 @@
 #include "msm8255_smd_packet_channel.h"
 
-#include "msm8255_smd_stage.h"
+#include "msm8255_smd_queued_message.h"
 
 #include <cerfcore/boards/board_context.h>
 #include "msm8255_id.h"
@@ -16,7 +16,6 @@ namespace cerfcore {
 namespace {
 
 constexpr uint32_t kSmdPacketHeaderBytes = 20u;
-constexpr uint32_t kAppsWriterSlackBytes = 4u;
 
 }
 
@@ -36,19 +35,11 @@ uint32_t Msm8255SmdPacketChannel::Answer(Msm8255SmdPacketConsumer& consumer, uin
     uint8_t hdr[kSmdPacketHeaderBytes] = {};
     mem.CopyOut(in_pa, hdr, kSmdPacketHeaderBytes);
     const uint32_t len = cerf::le::U32(hdr, 0u);
-    const uint32_t queued_max = ring_bytes - kAppsWriterSlackBytes;
-    if (len > queued_max - kSmdPacketHeaderBytes) {
-        emu_.Get<Fatal>().Die(
-            "msm8255 smd packet channel: a %u-byte smd packet and its %u-byte header "
-            "exceed the %u bytes the apps writer keeps queued in a %u-byte fifo",
-            len, kSmdPacketHeaderBytes, queued_max, ring_bytes);
+    if (!emu_.Get<Msm8255SmdQueuedMessage>().Complete("smd packet channel",
+                                                      kSmdPacketHeaderBytes, len, in_avail,
+                                                      ring_bytes)) {
+        return 0u;
     }
-    if (len > Msm8255SmdStage::ReadCapacity() - kSmdPacketHeaderBytes) {
-        emu_.Get<Fatal>().Die(
-            "msm8255 smd packet channel: a %u-byte smd packet exceeds the %u-byte read "
-            "stage", len, Msm8255SmdStage::ReadCapacity());
-    }
-    if (in_avail < kSmdPacketHeaderBytes + len) return 0u;
 
     if (out_cap < kSmdPacketHeaderBytes) {
         emu_.Get<Fatal>().Die(

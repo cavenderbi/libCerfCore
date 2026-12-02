@@ -135,6 +135,12 @@ void ConfigMutableFields::LoadGaAllowUntrustedApps(const nlohmann::json& ga, Liv
                                          path, config_key::kGuestAdditions);
 }
 
+void ConfigMutableFields::LoadGaDeveloperUnlock(const nlohmann::json& ga, LiveDeviceSettings& live,
+                                                const std::string& path) {
+    emu_.Get<ConfigReader>().LoadOptBool(ga, config_key::kDeveloperUnlock, live.guest_additions_developer_unlock,
+                                         path, config_key::kGuestAdditions);
+}
+
 void ConfigMutableFields::LoadGaPalette(const nlohmann::json& ga, LiveDeviceSettings& live,
                                         const std::string& path) {
     if (!ga.contains(config_key::kIndexedPalette)) return;
@@ -154,6 +160,7 @@ void ConfigMutableFields::LoadGaFields(const nlohmann::json& ga, LiveDeviceSetti
     LoadGaFontSize(ga, live, path);
     LoadGaClearType(ga, live, path);
     LoadGaAllowUntrustedApps(ga, live, path);
+    LoadGaDeveloperUnlock(ga, live, path);
     LoadGaPalette(ga, live, path);
     LoadShareFolder(ga, live, path);
     LoadShareFolderMountPoint(ga, live, path);

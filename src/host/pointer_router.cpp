@@ -54,7 +54,29 @@ uint32_t PointerRouter::PointerButtonsOf(uint32_t held) {
     return mask;
 }
 
-bool PointerRouter::Route(const HostPointerEvent& event) {
+bool PointerRouter::Busy() const { return PressHeld() || emu_.Get<StylusAltTap>().Running(); }
+
+bool PointerRouter::HeldByOther(uint32_t producer) const { return Busy() && press_owner_ != producer; }
+
+bool PointerRouter::Route(uint32_t producer, const HostPointerEvent& event) {
+    if (HeldByOther(producer)) return false;
+    const bool routed = RoutePress(event);
+    press_owner_      = Busy() ? producer : 0u;
+    return routed;
+}
+
+void PointerRouter::ForgetOwner() {
+    if (!Busy()) press_owner_ = 0u;
+}
+
+uint32_t PointerRouter::HeldAfter(const HostPointerEvent& event) {
+    uint32_t held = event.held;
+    if (event.kind == Kind::kDown) held &= ~HostButtonBit(event.button);
+    if (event.kind == Kind::kUp) held |= HostButtonBit(event.button);
+    return held;
+}
+
+bool PointerRouter::RoutePress(const HostPointerEvent& event) {
     if (pen_down_) return RouteStylus(event);
     if (pointer_buttons_ != 0) return RoutePointer(event);
     PointerKind kind = PointerKind::Absolute;
@@ -64,18 +86,21 @@ bool PointerRouter::Route(const HostPointerEvent& event) {
     return false;
 }
 
-void PointerRouter::ReleaseLost(const HostPointerEvent& event) {
-    if (event.kind == Kind::kCaptureLost) return;
-    uint32_t held = event.held;
-    if (event.kind == Kind::kDown) held &= ~HostButtonBit(event.button);
-    if (event.kind == Kind::kUp) held |= HostButtonBit(event.button);
+void PointerRouter::ReleaseLost(uint32_t producer, const HostPointerEvent& event) {
+    if (event.kind == Kind::kCaptureLost || press_owner_ != producer) return;
+    const uint32_t held = HeldAfter(event);
     if (pen_down_ && !(held & kHeldLeft)) LiftPen(event);
     const uint32_t pointer_held = PointerButtonsOf(held);
     if (pointer_buttons_ & ~pointer_held) {
         pointer_buttons_ &= pointer_held;
         emu_.Get<PointerInput>().OnMove(event.x, event.y, pointer_buttons_);
     }
-    const uint32_t relative_held = RelativeButtonsOf(held);
+    ForgetOwner();
+}
+
+void PointerRouter::ReleaseLostRelative(const HostPointerEvent& event) {
+    if (event.kind == Kind::kCaptureLost) return;
+    const uint32_t relative_held = RelativeButtonsOf(HeldAfter(event));
     if (relative_buttons_ & ~relative_held) {
         relative_buttons_ &= relative_held;
         emu_.Get<RelativeMouseInput>().OnRelativeMove(0, 0, relative_buttons_);
@@ -89,14 +114,42 @@ void PointerRouter::OnRelativeMove(int dx, int dy, uint32_t buttons) {
 
 void PointerRouter::ReleasePen() {
     emu_.Get<StylusAltTap>().Cancel();
+    auto* touch = emu_.TryGet<TouchInput>();
+    if (touch) touch->OnContactsLost();
     if (!pen_down_) return;
     pen_down_ = false;
-    if (auto* touch = emu_.TryGet<TouchInput>()) touch->OnCaptureLost();
+    ForgetOwner();
+    if (touch) touch->OnCaptureLost();
+}
+
+void PointerRouter::ReleasePenOf(uint32_t producer) {
+    auto* touch = emu_.TryGet<TouchInput>();
+    if (touch) touch->OnContactsLost(producer);
+    if (press_owner_ != producer) return;
+    emu_.Get<StylusAltTap>().Cancel();
+    if (pen_down_) {
+        pen_down_ = false;
+        if (touch) touch->OnCaptureLost();
+    }
+    ForgetOwner();
+}
+
+ContactRoute PointerRouter::RouteContact(uint32_t producer, uint8_t contact, Kind kind, int x, int y) {
+    auto* touch = emu_.TryGet<TouchInput>();
+    if (!touch) return ContactRoute::kNotTaken;
+    if (kind == Kind::kDown && Active() != static_cast<PointerSource*>(touch)) return ContactRoute::kNotTaken;
+    return touch->OnContact(producer, contact, kind, x, y);
+}
+
+bool PointerRouter::ActiveTakesContacts() {
+    auto* touch = emu_.TryGet<TouchInput>();
+    return touch && Active() == static_cast<PointerSource*>(touch) && touch->Contacts() != nullptr;
 }
 
 void PointerRouter::ReleasePointerButtons() {
     if (pointer_buttons_ == 0) return;
     pointer_buttons_ = 0;
+    ForgetOwner();
     emu_.Get<PointerInput>().OnCaptureLost();
 }
 

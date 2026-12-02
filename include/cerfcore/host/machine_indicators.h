@@ -72,8 +72,6 @@ public:
     void Down();
     void Up();
 
-    virtual bool Momentary() const { return false; }
-
     void RestoreObjectState(StateReader&) final;
 
 protected:

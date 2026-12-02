@@ -1,5 +1,5 @@
 {
-  "id": "qcn",
+  "id": "lumia800_qcn",
   "name": "NV Baseline",
   "optional": true,
   "board_family_ids": ["nokia_sea_ray"],

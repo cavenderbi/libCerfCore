@@ -1,0 +1,11 @@
+{
+  "name": "PErr / CacheErr registers",
+  "arch": "MIPS",
+  "type": "enum",
+  "enum_values": [
+    { "id": "absent", "name": "Reserved" },
+    { "id": "vr4100_parity", "name": "VR4100 cache parity" },
+    { "id": "vr4100_compatible", "name": "VR4100 layout, CacheErr reserved" },
+    { "id": "vr5000_parity", "name": "VR5000 series parity" }
+  ]
+}

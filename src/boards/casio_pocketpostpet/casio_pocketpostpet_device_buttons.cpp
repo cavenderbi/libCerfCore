@@ -20,8 +20,8 @@ public:
     }
 
     std::vector<ButtonSpec> BoardButtons() override {
-        static constexpr uint16_t     kStripAdcX = 945u;
-        static constexpr RawTapButton kStrip[]   = {
+        static constexpr uint16_t        kStripAdcX = 945u;
+        static constexpr DeviceTouchZone kStrip[]   = {
             { "top_menu",  "Top Menu",  kStripAdcX,  73u },
             { "get_mail",  "Get Mail",  kStripAdcX, 220u },
             { "internet",  "Internet",  kStripAdcX, 367u },
@@ -30,7 +30,9 @@ public:
             { "set_up",    "Set Up",    kStripAdcX, 807u },
             { "text_edit", "Text Edit", kStripAdcX, 953u },
         };
-        return RawTapButtons(kStrip, [this](uint16_t x, uint16_t y) { emu_.Get<Vr41xxPiu>().SyntheticTap(x, y); });
+        return TouchZoneButtons(
+            kStrip, [this](uint16_t x, uint16_t y) { emu_.Get<Vr41xxPiu>().SetZonePen(true, x, y); },
+            [this](uint16_t x, uint16_t y) { emu_.Get<Vr41xxPiu>().SetZonePen(false, x, y); });
     }
 };
 

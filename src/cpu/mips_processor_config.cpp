@@ -35,6 +35,13 @@ constexpr std::pair<std::string_view, uint32_t> kMinPageShifts[] = {
     {"4kb", 12u},
 };
 
+constexpr std::pair<std::string_view, MipsParityRegisters> kParityRegisterKinds[] = {
+    {"absent", MipsParityRegisters::kAbsent},
+    {"vr4100_parity", MipsParityRegisters::kVr4100Parity},
+    {"vr4100_compatible", MipsParityRegisters::kVr4100Compatible},
+    {"vr5000_parity", MipsParityRegisters::kVr5000Parity},
+};
+
 }
 
 bool MipsProcessorConfig::ShouldRegister() {
@@ -65,6 +72,7 @@ void MipsProcessorConfig::OnReady() {
     llsc_               = c.Boolean("llsc");
     counter_            = c.Boolean("counter");
     watch_              = c.Boolean("watch");
+    parity_registers_   = c.Enum("parity_registers", kParityRegisterKinds);
     vr41xx_power_modes_ = c.Boolean("vr41xx_power_modes");
     const auto& board   = emu_.Get<BoardConfig>();
     const bool  pin     = !board.Has(BoardConfigParamId::Mips16en) ||

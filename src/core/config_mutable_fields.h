@@ -23,6 +23,7 @@ public:
     void LoadGaFontSize(const nlohmann::json& ga, LiveDeviceSettings& live, const std::string& path);
     void LoadGaClearType(const nlohmann::json& ga, LiveDeviceSettings& live, const std::string& path);
     void LoadGaAllowUntrustedApps(const nlohmann::json& ga, LiveDeviceSettings& live, const std::string& path);
+    void LoadGaDeveloperUnlock(const nlohmann::json& ga, LiveDeviceSettings& live, const std::string& path);
     void LoadGaPalette(const nlohmann::json& ga, LiveDeviceSettings& live, const std::string& path);
     void LoadGaFields(const nlohmann::json& ga, LiveDeviceSettings& live, const std::string& path);
     void LoadHud(const nlohmann::json& root, LiveDeviceSettings& live, const std::string& path);

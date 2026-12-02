@@ -59,31 +59,35 @@ void HpJornada700Touch::CurrentAdc(uint16_t* adc_x, uint16_t* adc_y) const {
     *adc_y = adc_y_;
 }
 
-void HpJornada700Touch::TapRawAdc(uint16_t adc_x, uint16_t adc_y) {
-    QueueHostPen(HostPen{kRawTap, adc_x, adc_y});
+void HpJornada700Touch::PressRawAdc(uint16_t adc_x, uint16_t adc_y) {
+    QueueHostPen(HostPenInput::ZoneEdge(true, adc_x, adc_y));
 }
 
+void HpJornada700Touch::ReleaseRawAdc() { QueueHostPen(HostPenInput::ZoneEdge(false, 0, 0)); }
+
 void HpJornada700Touch::ApplyHostPen(const HostPen& pen) {
-    if (pen.kind == kPenUp) {
+    contact_.Apply(pen);
+    if (!contact_.Down()) {
         if (!pen_down_) return;
-        synthetic_pulses_ = 0;
         pen_down_ = false;
         StopSamples();
         DrivePenLine(false);
         return;
     }
-    if (pen.kind == kRawTap) {
-        synthetic_pulses_ = 4;
-        adc_x_ = static_cast<uint16_t>(pen.x);
-        adc_y_ = static_cast<uint16_t>(pen.y);
-    } else {
-        synthetic_pulses_ = 0;
-        MapToPanel(pen.x, pen.y, kPanel, &adc_x_, &adc_y_);
-    }
+    SampleContact();
     DrivePenLine(true);
     if (pen_down_) return;
     pen_down_ = true;
     StartSamples(PulseRate());
+}
+
+void HpJornada700Touch::SampleContact() {
+    if (contact_.ZoneGivesPosition()) {
+        adc_x_ = contact_.ZonePoint().x;
+        adc_y_ = contact_.ZonePoint().y;
+        return;
+    }
+    LatestOnPanel(kPanel, &adc_x_, &adc_y_);
 }
 
 GuestCycleClock::Rate HpJornada700Touch::PulseRate() const {
@@ -91,16 +95,7 @@ GuestCycleClock::Rate HpJornada700Touch::PulseRate() const {
 }
 
 void HpJornada700Touch::OnSample() {
-    if (synthetic_pulses_ > 0) {
-        if (--synthetic_pulses_ == 0) {
-            pen_down_ = false;
-            StopSamples();
-            DrivePenLine(false);
-            return;
-        }
-    } else {
-        LatestOnPanel(kPanel, &adc_x_, &adc_y_);
-    }
+    SampleContact();
     PulsePenLine();
 }
 
@@ -136,9 +131,9 @@ void HpJornada700Touch::RestoreState(StateReader& r) {
     r.Read("touch_pen_down", down);
     r.Read("touch_adc_x", adc_x_);
     r.Read("touch_adc_y", adc_y_);
-    high_rate_        = high != 0u;
-    pen_down_         = down != 0u;
-    synthetic_pulses_ = 0;
+    high_rate_ = high != 0u;
+    pen_down_  = down != 0u;
+    contact_.Clear();
     ClearOnRestore();
 }
 

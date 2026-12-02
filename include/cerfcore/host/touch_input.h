@@ -1,12 +1,29 @@
 #pragma once
 
 #include "../core/service.h"
+#include "host_pointer_event.h"
 #include "host_pointer_input_lock.h"
 #include "pointer_source.h"
 
+#include <array>
 #include <atomic>
+#include <cstdint>
 
 namespace cerfcore {
+
+class TouchContacts {
+public:
+    static constexpr uint8_t kMaxContacts = 10u;
+
+    virtual void ContactDown(uint8_t contact, int x, int y) = 0;
+    virtual void ContactMove(uint8_t contact, int x, int y) = 0;
+    virtual void ContactUp(uint8_t contact)                 = 0;
+
+protected:
+    ~TouchContacts() = default;
+};
+
+enum class ContactRoute : uint8_t { kTaken, kNotTaken, kHeldByOther, kAlreadyDown };
 
 class TouchInput : public Service, public PointerSource {
 public:
@@ -17,6 +34,11 @@ public:
     void OnPenMove    (int x, int y);
     void OnPenUp      (int x, int y);
     void OnCaptureLost();
+
+    virtual TouchContacts* Contacts() { return nullptr; }
+    ContactRoute OnContact(uint32_t producer, uint8_t contact, HostPointerEvent::Kind kind, int x, int y);
+    void OnContactsLost();
+    void OnContactsLost(uint32_t producer);
 
     void OnPenDown(const HostPointerInputLock::Hold& hold, int x, int y);
     void OnPenMove(const HostPointerInputLock::Hold& hold, int x, int y);
@@ -41,8 +63,12 @@ private:
     void Move(int x, int y);
     void Up(int x, int y);
     void Lost();
+    void Contact(TouchContacts& sink, uint8_t contact, HostPointerEvent::Kind kind, int x, int y);
+    void LiftContacts(uint32_t mask);
 
-    std::atomic<bool> pen_held_{false};
+    std::atomic<bool>     pen_held_{false};
+    std::atomic<uint32_t> contacts_held_{0u};
+    std::array<uint32_t, TouchContacts::kMaxContacts> contact_owner_{};
 };
 
 }

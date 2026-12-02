@@ -67,6 +67,7 @@ const uint32_t kFbRegOverlaySelectY      = 0xA8u;
 const uint32_t kFbRegPanelWidth          = 0xACu;
 const uint32_t kFbRegPanelHeight         = 0xB0u;
 const uint32_t kFbRegGpuBudgetCap        = 0xB4u;
+const uint32_t kFbRegDeveloperUnlock     = 0xB8u;
 
 const uint32_t kFbOverlayRgb565                = 1u;
 const uint32_t kFbOverlayRgb888                = 2u;

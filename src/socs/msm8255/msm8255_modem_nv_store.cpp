@@ -62,24 +62,24 @@ void Msm8255ModemNvStore::OnReady() {
 
 void Msm8255ModemNvStore::Seed() {
     const DeviceConfig& cfg = emu_.Get<DeviceConfig>();
-    if (cfg.rom_qcn.empty()) {
-        LOG(Boot, "modem nv: no rom.qcn, storage.modem_nv %s starts empty\n", path_.c_str());
+    if (cfg.rom_lumia800_qcn.empty()) {
+        LOG(Boot, "modem nv: no rom.lumia800_qcn, storage.modem_nv %s starts empty\n", path_.c_str());
         return;
     }
-    const std::string qcn = ResolveDeviceFile(cfg.device_name, cfg.rom_qcn);
+    const std::string qcn = ResolveDeviceFile(cfg.device_name, cfg.rom_lumia800_qcn);
     std::vector<uint8_t> bytes;
     if (!TryReadHostFileBytes(qcn, bytes)) {
-        emu_.Get<Fatal>().UserError("rom.qcn %s cannot be read", qcn.c_str());
+        emu_.Get<Fatal>().UserError("rom.lumia800_qcn %s cannot be read", qcn.c_str());
     }
     CompoundFile file;
     std::vector<uint8_t> records;
     if (!file.Parse(std::move(bytes)) ||
         !file.ReadStream({"00000000", "default", "NV_NUMBERED_ITEMS", "NV_ITEM_ARRAY"}, records)) {
-        emu_.Get<Fatal>().UserError("rom.qcn %s: %s", qcn.c_str(), file.Error().c_str());
+        emu_.Get<Fatal>().UserError("rom.lumia800_qcn %s: %s", qcn.c_str(), file.Error().c_str());
     }
-    Load(std::move(records), "rom.qcn " + qcn);
+    Load(std::move(records), "rom.lumia800_qcn " + qcn);
     Persist();
-    LOG(Boot, "modem nv: storage.modem_nv %s seeded from rom.qcn %s, %zu items\n", path_.c_str(),
+    LOG(Boot, "modem nv: storage.modem_nv %s seeded from rom.lumia800_qcn %s, %zu items\n", path_.c_str(),
         qcn.c_str(), records_.size() / kRecordBytes);
 }
 

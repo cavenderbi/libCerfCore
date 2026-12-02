@@ -25,6 +25,8 @@ namespace {
 
 constexpr uint32_t kConfigEcShift = 28u;
 constexpr uint32_t kConfigM16     = 1u << 20;
+constexpr uint32_t kVr4100PErrBits = 0x000000FFu;
+constexpr uint32_t kVr4100CacheErrBits = 0xB60007FFu;
 
 int32_t RegOffset(uint32_t rd) {
     switch (rd) {
@@ -52,6 +54,7 @@ int32_t RegOffset(uint32_t rd) {
         case cerfengine::MipsCp0::kLLAddr:   return static_cast<int32_t>(offsetof(cerfengine::MipsCpuState, cp0_lladdr));
         case cerfengine::MipsCp0::kXContext: return static_cast<int32_t>(offsetof(cerfengine::MipsCpuState, cp0_xcontext));
         case cerfengine::MipsCp0::kECC:      return static_cast<int32_t>(offsetof(cerfengine::MipsCpuState, cp0_ecc));
+        case cerfengine::MipsCp0::kCacheErr: return static_cast<int32_t>(offsetof(cerfengine::MipsCpuState, cp0_cacheerr));
         default:                 return -1;
     }
 }
@@ -117,6 +120,16 @@ public:
         }
         if (rd == cerfengine::MipsCp0::kCause) {
             d.write_mask = kMipsCauseSoftwareIp;
+        }
+        if (rd == cerfengine::MipsCp0::kECC && config_->HasVr4100ParityRegisters()) {
+            d.write_mask = kVr4100PErrBits;
+        }
+        if (rd == cerfengine::MipsCp0::kCacheErr) {
+            if (config_->HasVr4100CacheParity()) {
+                d.write_mask = kVr4100CacheErrBits;
+            } else {
+                d.writable = false;
+            }
         }
         return d;
     }

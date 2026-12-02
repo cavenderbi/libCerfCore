@@ -6,7 +6,10 @@
 #include <cerfcore/core/cerf_emulator.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdlib>
+#include <span>
 #include <utility>
 
 namespace cerfcore {
@@ -31,17 +34,13 @@ constexpr uint8_t kDeepSleep = 0u;
 constexpr uint8_t kFreeRun   = 255u;
 
 constexpr int64_t  kNsPerMs           = 1'000'000;
+constexpr int64_t  kNsPerSecond       = 1'000'000'000;
 constexpr int64_t  kActiveToIdleStep  = 200 * kNsPerMs;
-constexpr int64_t  kFreeRunNoTouchNs  = 1'000'000'000 / 415;
-constexpr int64_t  kFreeRunOneTouchNs = 1'000'000'000 / 198;
 constexpr uint16_t kIntegrationMax    = 255u;
 constexpr uint16_t kReleaseCyclesMin  = 3u;
 constexpr int64_t  kJumpUnit          = 8;
 
 constexpr uint32_t kPlateMax = 0xFFFFu;
-
-constexpr int64_t kTapHoldNs     = 100 * kNsPerMs;
-constexpr uint8_t kTouchSpaceTap = HostPenInput::kFirstOwnerKind;
 
 uint32_t PlateShare(uint32_t part, uint32_t whole) { return kPlateMax * part / whole; }
 
@@ -53,6 +52,21 @@ int64_t SquaredDistance(uint16_t ax, uint16_t ay, uint16_t bx, uint16_t by) {
     const int64_t dx = static_cast<int64_t>(ax) - bx;
     const int64_t dy = static_cast<int64_t>(ay) - by;
     return dx * dx + dy * dy;
+}
+
+double CurvePeriodNs(const MaxTouchFreeRunCurve& curve, uint8_t touches) {
+    return static_cast<double>(kNsPerSecond) / curve.hz_by_touches[touches];
+}
+
+int64_t FreeRunPeriodNs(std::span<const MaxTouchFreeRunCurve> curves, uint8_t touches, uint8_t x_size) {
+    const double x  = std::clamp<double>(x_size, curves.front().x_size, curves.back().x_size);
+    size_t       lo = 0u;
+    while (lo + 2u < curves.size() && curves[lo + 1u].x_size < x) ++lo;
+    const MaxTouchFreeRunCurve& a     = curves[lo];
+    const MaxTouchFreeRunCurve& b     = curves[lo + 1u];
+    const double                share = (x - a.x_size) / (b.x_size - a.x_size);
+    const double                low   = CurvePeriodNs(a, touches);
+    return std::llround(low + (CurvePeriodNs(b, touches) - low) * share);
 }
 
 }
@@ -68,36 +82,59 @@ void MaxTouchTouchscreen::OnReady() {
 }
 
 void MaxTouchTouchscreen::ApplyPen(const HostPenInput::Pen& pen) {
-    if (pen.kind != kTouchSpaceTap) {
-        host_down_  = pen.kind == HostPenInput::kPenDown;
-        tap_active_ = false;
-        Schedule();
-        return;
+    if (pen.kind == HostPenInput::kZoneDown) {
+        const auto    area  = emu_.Get<MaxTouchDisplayArea>().DisplayArea();
+        ContactInput& space = contacts_[kSpaceContact];
+        space.plate_x       = PlateShare(static_cast<uint32_t>(pen.x), area.touch_width);
+        space.plate_y       = PlateShare(static_cast<uint32_t>(pen.y), area.touch_height);
+        space.down          = true;
+    } else if (pen.kind == HostPenInput::kZoneUp) {
+        contacts_[kSpaceContact].down = false;
+    } else if (pen.kind == HostPenInput::kContactDown || pen.kind == HostPenInput::kContactUp) {
+        contacts_[pen.contact].down = pen.kind == HostPenInput::kContactDown;
+    } else {
+        contacts_[kHostContact].down = pen.kind == HostPenInput::kPenDown;
     }
-    const auto area = emu_.Get<MaxTouchDisplayArea>().DisplayArea();
-    host_down_      = false;
-    tap_plate_x_    = PlateShare(static_cast<uint32_t>(pen.x), area.touch_width);
-    tap_plate_y_    = PlateShare(static_cast<uint32_t>(pen.y), area.touch_height);
-    tap_active_     = true;
-    tap_until_ns_   = emu_.Get<GuestCycleClock>().NowNs() + kTapHoldNs;
     Schedule();
 }
 
 void MaxTouchTouchscreen::ResetPen() {
-    host_down_  = false;
-    tap_active_ = false;
+    for (ContactInput& c : contacts_) c.down = false;
     Schedule();
 }
 
-void MaxTouchTouchscreen::TapTouchSpace(uint16_t x, uint16_t y) { QueuePen(HostPenInput::Pen{kTouchSpaceTap, x, y}); }
+void MaxTouchTouchscreen::PressTouchSpace(uint16_t x, uint16_t y) { QueuePen(HostPenInput::ZoneEdge(true, x, y)); }
 
-bool MaxTouchTouchscreen::Down() const { return host_down_ || tap_active_; }
+void MaxTouchTouchscreen::ReleaseTouchSpace() { QueuePen(HostPenInput::ZoneEdge(false, 0, 0)); }
+
+bool MaxTouchTouchscreen::Down() const { return DownContacts() != 0u; }
+
+uint8_t MaxTouchTouchscreen::DownContacts() const {
+    return static_cast<uint8_t>(
+        std::count_if(contacts_.begin(), contacts_.end(), [](const ContactInput& c) { return c.down; }));
+}
+
+int MaxTouchTouchscreen::Owner(uint8_t slot) const {
+    for (uint8_t c = 0u; c < kContacts; ++c) {
+        if (contacts_[c].slot == slot) return c;
+    }
+    return -1;
+}
+
+uint8_t MaxTouchTouchscreen::TrackedTouches() const {
+    return static_cast<uint8_t>(
+        std::count_if(touches_.begin(), touches_.end(), [](const Touch& t) { return t.state != TouchState::kFree; }));
+}
+
+int64_t MaxTouchTouchscreen::FreeRunNs(const MaxTouchController& chip) const {
+    return FreeRunPeriodNs(chip.Layout().free_run, TrackedTouches(), chip.T9Field(kMxtT9XSizeOff));
+}
 
 void MaxTouchTouchscreen::ResetTouch() {
     if (armed_) emu_.Get<GuestCycleClock>().Disarm(event_);
     armed_ = false;
     touches_.fill(Touch{});
-    tracked_         = -1;
+    for (ContactInput& c : contacts_) c.slot = -1;
     active_until_ns_ = 0;
     Schedule();
 }
@@ -158,7 +195,7 @@ bool MaxTouchTouchscreen::ActiveMode() {
 
 int64_t MaxTouchTouchscreen::IntervalNs(const MaxTouchController& chip) {
     if (!chip.TouchscreenScanning()) return 0;
-    const int64_t free_run = Down() ? kFreeRunOneTouchNs : kFreeRunNoTouchNs;
+    const int64_t free_run = FreeRunNs(chip);
     if (FastDetectIntegration(chip)) return free_run;
     const uint8_t interval = chip.T7Field(ActiveMode() ? kMxtT7ActvAcqIntOff : kMxtT7IdleAcqIntOff);
     if (interval == kDeepSleep) return 0;
@@ -166,16 +203,16 @@ int64_t MaxTouchTouchscreen::IntervalNs(const MaxTouchController& chip) {
     return interval * kNsPerMs;
 }
 
-MaxTouchTouchscreen::Position MaxTouchTouchscreen::Locate(const MaxTouchController& chip) const {
-    uint32_t surface_x = tap_plate_x_;
-    uint32_t surface_y = tap_plate_y_;
-    if (!tap_active_) {
+MaxTouchTouchscreen::Position MaxTouchTouchscreen::Locate(const MaxTouchController& chip, uint8_t contact) const {
+    uint32_t surface_x = contacts_[contact].plate_x;
+    uint32_t surface_y = contacts_[contact].plate_y;
+    if (contact != kSpaceContact) {
         const auto area = emu_.Get<MaxTouchDisplayArea>().DisplayArea();
         const HostPenInput::PanelRange display = {
             0u, static_cast<uint16_t>(PlateShare(area.display_width, area.touch_width)),
             0u, static_cast<uint16_t>(PlateShare(area.display_height, area.touch_height))};
-        surface_x = PlatePosition(display, Plate::kX);
-        surface_y = PlatePosition(display, Plate::kY);
+        surface_x = ContactPlatePosition(contact, display, Plate::kX);
+        surface_y = ContactPlatePosition(contact, display, Plate::kY);
     }
     const bool     follow_y = emu_.Get<MaxTouchWiring>().XLinesFollowSurfaceY();
     const uint16_t t9       = chip.Start(kMxtT9);
@@ -195,7 +232,7 @@ int MaxTouchTouchscreen::Continued(const Position& p, const MaxTouchController& 
     int64_t        nearest = 0;
     for (uint8_t slot = 0u; slot < touches_.size(); ++slot) {
         const Touch& t = touches_[slot];
-        if (t.state != TouchState::kDetected || t.count >= release || Jumped(t, p, chip)) continue;
+        if (t.state != TouchState::kDetected || t.count >= release || Owner(slot) >= 0 || Jumped(t, p, chip)) continue;
         const int64_t d = SquaredDistance(p.x, p.y, t.raw_x, t.raw_y);
         if (best < 0 || d < nearest) {
             best    = slot;
@@ -270,7 +307,7 @@ void MaxTouchTouchscreen::Release(Touch& t, uint8_t slot, MaxTouchController& ch
     int64_t       hold    = timeout * kActiveToIdleStep;
     if (timeout == 0u) {
         const uint8_t active = chip.T7Field(kMxtT7ActvAcqIntOff);
-        hold = active == kFreeRun ? (Down() ? kFreeRunOneTouchNs : kFreeRunNoTouchNs) : active * kNsPerMs;
+        hold = active == kFreeRun ? FreeRunNs(chip) : active * kNsPerMs;
     }
     active_until_ns_ = emu_.Get<GuestCycleClock>().NowNs() + hold;
 }
@@ -300,40 +337,45 @@ void MaxTouchTouchscreen::Acquire() {
     auto& chip = emu_.Get<MaxTouchController>();
     if (!chip.TouchscreenScanning()) {
         touches_.fill(Touch{});
-        tracked_ = -1;
+        for (ContactInput& c : contacts_) c.slot = -1;
         return;
     }
     if (IntervalNs(chip) == 0) return;
-    if (tap_active_ && emu_.Get<GuestCycleClock>().NowNs() >= tap_until_ns_) tap_active_ = false;
-    Position p;
-    if (Down()) p = Locate(chip);
-    if (tracked_ >= 0) {
-        Touch& t = touches_[tracked_];
-        if (!Down() || Jumped(t, p, chip)) {
+    std::array<Position, kContacts> at{};
+    for (uint8_t c = 0u; c < kContacts; ++c) {
+        ContactInput& in = contacts_[c];
+        if (in.down) at[c] = Locate(chip, c);
+        if (in.slot < 0) continue;
+        Touch& t = touches_[in.slot];
+        if (!in.down || Jumped(t, at[c], chip)) {
             if (t.state == TouchState::kDetecting) t = Touch{};
-            tracked_ = -1;
+            in.slot = -1;
         }
     }
-    if (Down() && tracked_ < 0) {
-        const int continued = Continued(p, chip);
+    for (uint8_t c = 0u; c < kContacts; ++c) {
+        ContactInput& in = contacts_[c];
+        if (!in.down || in.slot >= 0) continue;
+        const int continued = Continued(at[c], chip);
         const int slot      = continued >= 0 ? continued : FreeSlot(chip);
-        if (slot >= 0) tracked_ = static_cast<int8_t>(slot);
-        if (continued < 0 && slot >= 0) {
+        if (slot < 0) continue;
+        in.slot = static_cast<int8_t>(slot);
+        if (continued < 0) {
             Touch& t = touches_[slot];
             t        = Touch{};
             t.state  = TouchState::kDetecting;
         }
     }
     for (uint8_t slot = 0u; slot < touches_.size(); ++slot) {
-        Touch&     t       = touches_[slot];
-        const bool touched = slot == tracked_;
+        Touch&    t     = touches_[slot];
+        const int owner = Owner(slot);
         if (t.state == TouchState::kDetecting) {
-            t.raw_x = p.x;
-            t.raw_y = p.y;
+            const Position& p = at[owner];
+            t.raw_x           = p.x;
+            t.raw_y           = p.y;
             if (++t.count >= DetectCycles(chip, slot)) Detect(t, slot, p, chip);
         } else if (t.state == TouchState::kDetected) {
-            if (touched) {
-                Follow(t, slot, p, chip);
+            if (owner >= 0) {
+                Follow(t, slot, at[owner], chip);
             } else if (--t.count == 0u) {
                 Release(t, slot, chip);
             }
@@ -349,7 +391,7 @@ void MaxTouchTouchscreen::SaveState(StateWriter& w) {
     w.Write<uint8_t>("mxt_touch_armed", armed_ ? 1u : 0u);
     w.Write<int64_t>("mxt_touch_left_ns", due_ns_ - now);
     w.Write<int64_t>("mxt_touch_active_left_ns", std::max<int64_t>(active_until_ns_ - now, 0));
-    w.Write<int8_t>("mxt_touch_tracked", tracked_);
+    for (const ContactInput& c : contacts_) w.Write<int8_t>("mxt_touch_contact_slot", c.slot);
     StateWriteField field(w);
     for (Touch& t : touches_) Touch::Visit(t, field);
 }
@@ -362,14 +404,13 @@ void MaxTouchTouchscreen::RestoreState(StateReader& r) {
     r.Read("mxt_touch_armed", armed);
     r.Read("mxt_touch_left_ns", left_ns);
     r.Read("mxt_touch_active_left_ns", active_ns);
-    r.Read("mxt_touch_tracked", tracked_);
+    for (ContactInput& c : contacts_) r.Read("mxt_touch_contact_slot", c.slot);
     StateReadField field(r);
     for (Touch& t : touches_) Touch::Visit(t, field);
     armed_           = armed != 0u;
     due_ns_          = now + left_ns;
     active_until_ns_ = now + active_ns;
-    host_down_       = false;
-    tap_active_      = false;
+    for (ContactInput& c : contacts_) c.down = false;
 }
 
 void MaxTouchTouchscreen::PostRestore() {

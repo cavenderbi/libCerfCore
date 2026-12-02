@@ -119,6 +119,7 @@ private:
         uint32_t Module() const override { return kMsm8255AdspAudPlayModules[stream]; }
         void Command(const Msm8255AdspCommand& command) override { owner->Command(*this, command); }
         void Reset() override { owner->Close(*this); }
+        void EnableChanged(bool) override { owner->StreamChanged(*this); }
         void SaveState(StateWriter& w) override { owner->Save(*this, w); }
         void RestoreState(StateReader& r) override { owner->Restore(*this, r); }
         void PostRestore() override { owner->Reopen(*this); }
@@ -346,9 +347,13 @@ private:
         streams_->AddPlayed(d.stream, d.played * rate / Msm8255AudioMixer::kRateHz - before, 0u);
     }
 
-    void StreamChanged(Decoder& d) {
+    bool Runs(const Decoder& d) const {
         const Msm8255AdspStream& s = streams_->Stream(d.stream);
-        if (!s.enabled || !s.configured) {
+        return s.enabled && s.configured && adsp_->ModuleEnabled(d.Module());
+    }
+
+    void StreamChanged(Decoder& d) {
+        if (!Runs(d)) {
             Close(d);
             return;
         }
@@ -444,8 +449,7 @@ private:
     void Reopen(Decoder& d) {
         d.decoder.Close();
         d.framing.Off();
-        const Msm8255AdspStream& s = streams_->Stream(d.stream);
-        if (!s.enabled || !s.configured) return;
+        if (!Runs(d)) return;
         Open(d, false);
         Replay(d);
         emu_.Get<DeferredJobs>().PostToGuestThread([this, stream = d.stream] { Service(tasks_[stream]); });

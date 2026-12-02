@@ -23,7 +23,8 @@ public:
     }
 
     std::vector<ButtonSpec> BoardButtons() override {
-        return {ButtonSpec{kOnKeyId, kOnKeyName, [this] { emu_.Get<CasioCassiopeiaA10OnKey>().Press(); }}};
+        return {ButtonSpec{kOnKeyId, kOnKeyName, [this] { emu_.Get<CasioCassiopeiaA10OnKey>().SetHeldFromHost(true); },
+                           [this] { emu_.Get<CasioCassiopeiaA10OnKey>().SetHeldFromHost(false); }}};
     }
 };
 

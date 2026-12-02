@@ -18,8 +18,6 @@ constexpr HostPenInput::PanelRange kScreen{38u, 950u, 80u, 900u};
 constexpr uint32_t kPlateXDrive = 0u;
 constexpr uint32_t kPlateYDrive = 1u;
 constexpr uint32_t kScanEnable  = 5u;
-constexpr uint8_t  kRawTap      = HostPenInput::kFirstOwnerKind;
-constexpr GuestCycleClock::Rate kRawTapHold{10u, 1u};
 
 }
 
@@ -27,32 +25,19 @@ bool Hp600TouchPanel::ShouldRegister() {
     return emu_.Get<BoardContext>().GetBoardFamilyId() == BoardFamilyId::Hp600;
 }
 
-void Hp600TouchPanel::OnReady() {
-    raw_hold_.Attach([this] { ResetPen(); });
-    Sh77xxPenLinePanel::OnReady();
-}
-
 void Hp600TouchPanel::ApplyPen(const HostPenInput::Pen& pen) {
-    if (pen.kind != kRawTap) {
-        raw_tap_ = false;
-        raw_hold_.Stop();
-        DrivePenLine(pen.kind == HostPenInput::kPenDown);
-        return;
-    }
-    raw_x_   = static_cast<uint16_t>(pen.x);
-    raw_y_   = static_cast<uint16_t>(pen.y);
-    raw_tap_ = true;
-    DrivePenLine(true);
-    raw_hold_.Start(kRawTapHold);
+    contact_.Apply(pen);
+    DrivePenLine(contact_.Down());
 }
 
 void Hp600TouchPanel::ResetPen() {
-    raw_tap_ = false;
-    raw_hold_.Stop();
+    contact_.Clear();
     DrivePenLine(false);
 }
 
-void Hp600TouchPanel::TapRaw(uint16_t adc_x, uint16_t adc_y) { QueuePen(HostPenInput::Pen{kRawTap, adc_x, adc_y}); }
+void Hp600TouchPanel::PressRaw(uint16_t adc_x, uint16_t adc_y) { QueuePen(HostPenInput::ZoneEdge(true, adc_x, adc_y)); }
+
+void Hp600TouchPanel::ReleaseRaw() { QueuePen(HostPenInput::ZoneEdge(false, 0, 0)); }
 
 uint16_t Hp600TouchPanel::ReadPlate(Plate plate) {
     const PinDrive x_drive = Ports().Drive(kSh77xxPortSc, kPlateXDrive);
@@ -62,7 +47,7 @@ uint16_t Hp600TouchPanel::ReadPlate(Plate plate) {
     const PinDrive low     = y_plate ? y_drive : x_drive;
     const PinDrive high    = y_plate ? x_drive : y_drive;
     if (scan == PinDrive::kHigh && low == PinDrive::kLow && high == PinDrive::kHigh) {
-        if (raw_tap_) return y_plate ? raw_y_ : raw_x_;
+        if (contact_.ZoneGivesPosition()) return y_plate ? contact_.ZonePoint().y : contact_.ZonePoint().x;
         return PlatePosition(kScreen, plate);
     }
     emu_.Get<Fatal>().Die("Hp600TouchPanel: %s plate read with SCP0 drive %u, SCP1 drive %u, SCP5 drive %u",

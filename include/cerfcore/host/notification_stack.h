@@ -25,7 +25,6 @@ enum class NotificationId : uint32_t {
     LoadingState     = 3,
     GuestSleeping    = 4,
     SavingCrashState = 5,
-    DeviceVibrating  = 6,
 };
 
 struct NotificationCard {

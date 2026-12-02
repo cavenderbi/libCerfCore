@@ -99,7 +99,13 @@ uint32_t Msm8255Adsp::QueueSlot(uint32_t queue) const {
 
 void Msm8255Adsp::RegisterTask(Msm8255AdspTask* task) { tasks_[TaskIndex(task->Module())] = task; }
 
-void Msm8255Adsp::SetModuleEnabled(uint32_t module, bool enabled) { enabled_[TaskIndex(module)] = enabled; }
+void Msm8255Adsp::SetModuleEnabled(uint32_t module, bool enabled) {
+    const uint32_t index = TaskIndex(module);
+    enabled_[index]      = enabled;
+    if (tasks_[index] != nullptr) tasks_[index]->EnableChanged(enabled);
+}
+
+bool Msm8255Adsp::ModuleEnabled(uint32_t module) const { return enabled_[TaskIndex(module)]; }
 
 uint16_t Msm8255Adsp::ReadHalf(uint32_t addr) {
     const uint32_t off = addr - kAd5Base;

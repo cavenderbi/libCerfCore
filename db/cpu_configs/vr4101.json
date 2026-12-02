@@ -5,6 +5,7 @@
     "prid": "0x00000C00",
     "device_ip_mask": "0x00000C00",
     "madd16_dmadd16": true,
+    "parity_registers": "vr4100_parity",
     "config_reset": "0x00024000",
     "config_writable": "0x0F000007"
   }

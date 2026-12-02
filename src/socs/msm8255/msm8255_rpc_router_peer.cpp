@@ -4,6 +4,7 @@
 #include "msm8255_rpc_server.h"
 #include "msm8255_rpc_server_registry.h"
 #include "msm8255_rpcrouter_wire.h"
+#include "msm8255_smd_queued_message.h"
 
 #include <cerfcore/boards/board_context.h>
 #include "msm8255_id.h"
@@ -32,16 +33,13 @@ void Msm8255RpcRouterPeer::OnReady() {
 }
 
 uint32_t Msm8255RpcRouterPeer::Answer(uint32_t in_pa, uint32_t in_avail,
-                                      uint32_t out_pa, uint32_t out_cap,
-                                      uint32_t& consumed) {
+                                      uint32_t ring_bytes, uint32_t out_pa,
+                                      uint32_t out_cap, uint32_t& consumed) {
     auto& mem      = emu_.Get<EmulatedMemory>();
     auto& registry = emu_.Get<Msm8255RpcServerRegistry>();
 
-    if (in_avail < kHdrBytes) {
-        emu_.Get<Fatal>().Die(
-            "msm8255 rpc router peer: %u bytes are queued, which is short of "
-            "the %u-byte router header", in_avail, kHdrBytes);
-    }
+    consumed = 0u;
+    if (in_avail < kHdrBytes) return 0u;
 
     /* Linux arch/arm/mach-msm smd_rpcrouter.c do_read_data tests the header
        version before it reads any other header field, and bounds the declared
@@ -59,10 +57,9 @@ uint32_t Msm8255RpcRouterPeer::Answer(uint32_t in_pa, uint32_t in_avail,
             "msm8255 rpc router peer: the header declares %u payload bytes and "
             "the router carries at most %u", size, kRouterMsgSizeMax);
     }
-    if (in_avail < kHdrBytes + size) {
-        emu_.Get<Fatal>().Die(
-            "msm8255 rpc router peer: the header declares %u payload bytes and "
-            "only %u are queued", size, in_avail - kHdrBytes);
+    if (!emu_.Get<Msm8255SmdQueuedMessage>().Complete("rpc router peer", kHdrBytes, size,
+                                                      in_avail, ring_bytes)) {
+        return 0u;
     }
     consumed = kHdrBytes + size;
 

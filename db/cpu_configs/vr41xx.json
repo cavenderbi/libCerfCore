@@ -9,6 +9,7 @@
     "llsc": false,
     "counter": true,
     "watch": true,
+    "parity_registers": "vr4100_compatible",
     "vr41xx_power_modes": true,
     "mips16": false,
     "mips16_syscall": false,

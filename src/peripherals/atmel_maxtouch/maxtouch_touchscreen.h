@@ -23,8 +23,10 @@ public:
 
     void ApplyPen(const HostPenInput::Pen& pen) override;
     void ResetPen() override;
+    bool TakesContacts() const override { return true; }
 
-    void TapTouchSpace(uint16_t x, uint16_t y);
+    void PressTouchSpace(uint16_t x, uint16_t y);
+    void ReleaseTouchSpace();
 
     void ResetTouch();
     void ConfigChanged();
@@ -37,6 +39,19 @@ public:
 
 private:
     enum class TouchState : uint8_t { kFree, kDetecting, kDetected };
+
+    enum Contact : uint8_t {
+        kHostContact  = 0u,
+        kSpaceContact = TouchContacts::kMaxContacts,
+        kContacts     = kSpaceContact + 1u,
+    };
+
+    struct ContactInput {
+        bool     down    = false;
+        int8_t   slot    = -1;
+        uint32_t plate_x = 0u;
+        uint32_t plate_y = 0u;
+    };
 
     struct Position {
         uint16_t x = 0u;
@@ -66,13 +81,17 @@ private:
 
     void     Acquire();
     bool     Down() const;
+    uint8_t  DownContacts() const;
+    uint8_t  TrackedTouches() const;
+    int      Owner(uint8_t slot) const;
+    int64_t  FreeRunNs(const MaxTouchController& chip) const;
     void     Schedule();
     void     Arm(int64_t due_ns);
     bool     Busy() const;
     bool     FastDetectIntegration(const MaxTouchController& chip) const;
     bool     ActiveMode();
     int64_t  IntervalNs(const MaxTouchController& chip);
-    Position Locate(const MaxTouchController& chip) const;
+    Position Locate(const MaxTouchController& chip, uint8_t contact) const;
     bool     Jumped(const Touch& t, const Position& p, const MaxTouchController& chip) const;
     int      Continued(const Position& p, const MaxTouchController& chip) const;
     int      FreeSlot(const MaxTouchController& chip) const;
@@ -84,17 +103,12 @@ private:
     uint16_t ReleaseCycles(const MaxTouchController& chip) const;
     uint16_t DetectCycles(const MaxTouchController& chip, uint8_t slot) const;
 
-    std::array<Touch, kMxtT9Touches> touches_{};
-    GuestCycleClock::Event*           event_           = nullptr;
-    int64_t                           due_ns_          = 0;
-    int64_t                           active_until_ns_ = 0;
-    int8_t                            tracked_         = -1;
-    bool                              armed_           = false;
-    bool                              host_down_       = false;
-    bool                              tap_active_      = false;
-    uint32_t                          tap_plate_x_     = 0u;
-    uint32_t                          tap_plate_y_     = 0u;
-    int64_t                           tap_until_ns_    = 0;
+    std::array<Touch, kMxtT9Touches>        touches_{};
+    std::array<ContactInput, kContacts>     contacts_{};
+    GuestCycleClock::Event*                 event_           = nullptr;
+    int64_t                                 due_ns_          = 0;
+    int64_t                                 active_until_ns_ = 0;
+    bool                                    armed_           = false;
 };
 
 }

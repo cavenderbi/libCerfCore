@@ -1,9 +1,13 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
 namespace cerfcore {
+
+inline constexpr uint8_t kMxtT9Touches = 10u;
 
 struct MaxTouchObject {
     uint8_t  type;
@@ -12,17 +16,23 @@ struct MaxTouchObject {
     uint8_t  report_ids;
 };
 
+struct MaxTouchFreeRunCurve {
+    uint8_t                                 x_size;
+    std::array<double, kMxtT9Touches + 1u> hz_by_touches;
+};
+
 struct MaxTouchLayout {
-    uint8_t                          family;
-    uint8_t                          variant;
-    uint8_t                          version;
-    uint8_t                          build;
-    uint8_t                          matrix_x;
-    uint8_t                          matrix_y;
-    bool                             matrix_follows_mode;
-    std::span<const MaxTouchObject>  objects;
-    uint8_t                          mode_object;
-    uint8_t                          mode_offset;
+    uint8_t                                family;
+    uint8_t                                variant;
+    uint8_t                                version;
+    uint8_t                                build;
+    uint8_t                                matrix_x;
+    uint8_t                                matrix_y;
+    bool                                   matrix_follows_mode;
+    std::span<const MaxTouchObject>        objects;
+    uint8_t                                mode_object;
+    uint8_t                                mode_offset;
+    std::span<const MaxTouchFreeRunCurve>  free_run;
 };
 
 inline constexpr uint16_t kMxtIdBytes      = 7u;
@@ -31,7 +41,6 @@ inline constexpr uint16_t kMxtInfoCrcBytes = 3u;
 inline constexpr uint16_t kMxtT5Bytes      = 9u;
 inline constexpr uint16_t kMxtT6Bytes      = 6u;
 inline constexpr uint16_t kMxtMessageBytes = kMxtT5Bytes - 2u;
-inline constexpr uint8_t  kMxtT9Touches    = 10u;
 inline constexpr uint8_t  kMxtContactArea  = 1u;
 inline constexpr uint8_t  kMxtNativeXLines = 16u;
 inline constexpr uint8_t  kMxtNativeLines  = 16u + 14u;
@@ -127,6 +136,19 @@ constexpr uint16_t MxtMapEnd(std::span<const MaxTouchObject> objects) {
 
 constexpr bool MxtVolatileObject(uint8_t type) {
     return type == kMxtT37 || type == kMxtT44 || type == kMxtT5 || type == kMxtT6;
+}
+
+constexpr bool MxtFreeRunOrdered(std::span<const MaxTouchFreeRunCurve> curves) {
+    if (curves.size() < 2u) return false;
+    for (size_t i = 1u; i < curves.size(); ++i) {
+        if (curves[i].x_size <= curves[i - 1u].x_size) return false;
+    }
+    for (const MaxTouchFreeRunCurve& c : curves) {
+        for (const double hz : c.hz_by_touches) {
+            if (hz <= 0.0) return false;
+        }
+    }
+    return true;
 }
 
 constexpr bool MxtLayoutConsistent(std::span<const MaxTouchObject> objects) {

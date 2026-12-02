@@ -7,6 +7,7 @@
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/core/fatal.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <typeinfo>
 
@@ -56,7 +57,10 @@ void Msm8255RpcServerRegistry::Register(Msm8255RpcServer* server) {
         }
     }
 
-    servers_.push_back(server);
+    const auto at = std::find_if(servers_.begin(), servers_.end(), [server](auto* other) {
+        return other->ServerCid() > server->ServerCid();
+    });
+    servers_.insert(at, server);
 }
 
 REGISTER_SERVICE(Msm8255RpcServerRegistry);

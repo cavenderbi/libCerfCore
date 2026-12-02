@@ -137,21 +137,8 @@ public:
     void     WriteWord (uint32_t addr, uint32_t v) override { WriteWordAsHalves(addr, v); }
     void     WriteDword(uint32_t addr, uint64_t v) override { WriteDwordAsHalves(addr, v); }
 
-    void SetPen(bool down, uint16_t pos_x, uint16_t pos_y) override {
-        {
-            std::lock_guard<std::mutex> lk(mtx_);
-            host_pen_.Pen(down, pos_x, pos_y);
-        }
-        host_pen_.Wake();
-    }
-
-    void SyntheticTap(uint16_t pos_x, uint16_t pos_y) override {
-        {
-            std::lock_guard<std::mutex> lk(mtx_);
-            host_pen_.Tap(pos_x, pos_y);
-        }
-        host_pen_.Wake();
-    }
+    void SetPen(bool down, uint16_t pos_x, uint16_t pos_y) override { host_pen_.Host(down, pos_x, pos_y); }
+    void SetZonePen(bool down, uint16_t pos_x, uint16_t pos_y) override { host_pen_.Zone(down, pos_x, pos_y); }
 
     void SaveState(StateWriter& w) override {
         std::lock_guard<std::mutex> lk(mtx_);
@@ -328,7 +315,6 @@ private:
                 DetectPenLocked();
                 if (!contact_.Down() && (cnt_cfg_ & kAtStop)) state_ = kStWaitPenTouch;
             }
-            if (synthetic_hold_ != 0 && --synthetic_hold_ == 0) PenEdgeLocked(false);
             const uint64_t adps_at = done + scan_.DataScanCycles(stbl_) + scan_.SettleCycles(stbl_);
             if ((ascn_ & kAdpsStart) && ScanKeptInState(kScanAdPort, state_)) {
                 BeginScanLocked(kScanAdPort, rtcx_.Now(), adps_at);
@@ -429,16 +415,9 @@ private:
         }
         AdvanceLocked();
         if (const std::optional<Vr41xxPiuPenPoint> p = host_pen_.TakePen()) {
-            pos_x_          = p->x;
-            pos_y_          = p->y;
-            synthetic_hold_ = 0;
+            pos_x_ = p->x;
+            pos_y_ = p->y;
             if (p->down != contact_.Down()) PenEdgeLocked(p->down);
-        }
-        if (const std::optional<Vr41xxPiuPenPoint> t = host_pen_.TakeTap(); t && !contact_.Down()) {
-            pos_x_          = t->x;
-            pos_y_          = t->y;
-            synthetic_hold_ = kSyntheticHoldScans;
-            PenEdgeLocked(true);
         }
         StartAdPortScanFromWaitLocked(clock_->Cycles());
         ArmLocked();
@@ -473,7 +452,6 @@ private:
     Vr41xxPiuPenContact contact_{M.penstc_latched_by_penchg};
     uint16_t pos_x_    = 0;
     uint16_t pos_y_    = 0;
-    uint16_t synthetic_hold_ = 0;
 
     uint16_t ascn_ = 0;
     uint16_t amsk_ = 0;

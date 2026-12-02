@@ -11,11 +11,10 @@
 #include <cerfcore/lcd/lcd_pixel_expand.h>
 #include "../../peripherals/peripheral_dispatcher.h"
 #include <cerfcore/socs/guest_cpu_reset.h>
-#include "../../socs/vr41xx/vr41xx_giu.h"
 #include <cerfcore/state/state_stream.h>
+#include "casio_pocketpostpet_side_buttons.h"
 
 #include <cstring>
-#include <mutex>
 #include <utility>
 
 namespace cerfcore {
@@ -39,14 +38,10 @@ void CasioPocketpostpetAsic::PowerOnRegisters() {
     fill_src_lo_ = fill_src_hi_ = blit_src_bit_ = blit_mode_ = 0;
     blit7_ctl_ = blit7_width_ = blit7_height_ = 0;
     blit7_src_lo_ = blit7_src_hi_ = blit7_dst_lo_ = blit7_dst_hi_ = 0;
-    {
-        std::lock_guard<std::mutex> lk(int_mtx_);
-        int_status_ = 0;
-        int_enable_ = 0;
-        UpdateSideButtonInterruptLocked();
-    }
+    emu_.Get<CasioPocketpostpetSideButtons>().PowerOn();
     reg_1120_ = reg_1000_ = reg_1002_ = reg_1010_ = reg_1134_ = 0;
-    reg_7a0_ = reg_7a2_ = reg_7a4_ = reg_40a_ = reg_406_ = 0;
+    reg_7a0_ = reg_7a2_ = reg_7a4_ = reg_40a_ = reg_406_ = reg_40c_ = 0;
+    reg_0300_ = reg_0308_ = reg_030A_ = 0;
     for (uint16_t& v : suspend_save_) v = 0;
     reg_1130_ = 0;
     reg_0A00_ = reg_0A02_ = 0;
@@ -161,13 +156,6 @@ void CasioPocketpostpetAsic::MaybePublishDisplaySize() {
     size_latch_.PublishOnce(emu_, IsDisplayEnabled());
 }
 
-void CasioPocketpostpetAsic::SetSideButton(uint16_t mask, bool pressed) {
-    std::lock_guard<std::mutex> lk(int_mtx_);
-    if (pressed) side_buttons_ |= mask;
-    else         side_buttons_ &= static_cast<uint16_t>(~mask);
-    UpdateSideButtonInterruptLocked();
-}
-
 bool CasioPocketpostpetAsic::SpeakerMuted() const { return (reg_1010_ & 1u) != 0u; }
 
 bool CasioPocketpostpetAsic::MicPowered() const { return (reg_1010_ & 2u) == 0u && (reg_1000_ & 0x100u) != 0u; }
@@ -180,32 +168,23 @@ void CasioPocketpostpetAsic::NotifyAudioControl() {
     audio_control_listeners_.Call();
 }
 
-/* nk.exe ISR 0x9F0BA2C4: interrupt asserted (GIU pin 9 low) while a 0xE2 line is
-   pressed (0x1004) AND armed (0x1008) AND enabled (0x100A). */
-void CasioPocketpostpetAsic::UpdateSideButtonInterruptLocked() {
-    const bool asserted =
-        (side_buttons_ & int_status_ & int_enable_ & kSideBtnIntMask) != 0;
-    if (asserted == side_btn_int_asserted_) return;
-    side_btn_int_asserted_ = asserted;
-    emu_.Get<Vr41xxGiu>().SetPinLevel(kSideBtnGiuPin, !asserted);
-}
-
 uint16_t CasioPocketpostpetAsic::ReadReg(uint32_t off) {
     switch (off) {
         /* nk.exe 0x9F0B70D4 reads 0x40A as a posted-write flush; sub_9F0B8720 RMWs 0x406
            (3-wire DAC). */
         case 0x40A: return reg_40a_;
         case 0x406: return reg_406_;
+        case 0x40C: return reg_40c_;
+        case 0x300: return reg_0300_;
         /* sub_9F0B7D20 polls 0x218 / 0x21A bit0 until the fill (run in the write) clears it. */
         case 0x218: return 0;
         case 0x21A: return 0;
         /* ddi.dll copy sub_13812F8 polls 0x700 bit0 (busy) before each row trigger. */
         case 0x700: return 0;
-        /* ISR 0x9F0BA2C4 reads STATUS 0x1008 and ENABLE 0x100A. */
-        case 0x1008: { std::lock_guard<std::mutex> lk(int_mtx_); return int_status_; }
-        case 0x100A: { std::lock_guard<std::mutex> lk(int_mtx_); return int_enable_; }
+        case 0x1008: return emu_.Get<CasioPocketpostpetSideButtons>().Mask();
+        case 0x100A: return emu_.Get<CasioPocketpostpetSideButtons>().Pending();
         /* keybddr.dll scan sub_1361FA0 reads 0x1004 (dword_1365130+4) as side-button status. */
-        case 0x1004: { std::lock_guard<std::mutex> lk(int_mtx_); return side_buttons_; }
+        case 0x1004: return emu_.Get<CasioPocketpostpetSideButtons>().Status();
         /* sub_9F0B8720 reads 0x1134 bit0 (reboot vs HIBERNATE). */
         case 0x1134: return reg_1134_;
         /* serial.dll sub_1332BB0 RMWs bit3 of 0x1000 (@0x1332BE8) and 0x1002 (@0x1332BD4). */
@@ -261,6 +240,10 @@ void CasioPocketpostpetAsic::WriteReg(uint32_t off, uint16_t value) {
     /* sub_9F0B6E78 writes timing/DAC/flush 0x400-0x410, grayscale 0x5E4, gamma 0x600-0x62C. */
     if (off == 0x40A) { reg_40a_ = value; return; }
     if (off == 0x406) { reg_406_ = value; return; }
+    if (off == 0x40C) { reg_40c_ = value; return; }
+    if (off == 0x300) { reg_0300_ = value; return; }
+    if (off == 0x308) { reg_0308_ = value; return; }
+    if (off == 0x30A) { reg_030A_ = value; return; }
     if (off >= 0x400 && off <= 0x410 && (off & 1) == 0) return;
     if (off == 0x5E4) return;
     if (off >= 0x600 && off <= 0x62C && (off & 1) == 0) return;
@@ -301,18 +284,8 @@ void CasioPocketpostpetAsic::WriteReg(uint32_t off, uint16_t value) {
         case 0x700: if (value & 1u) RunBlit7Locked(); return;
         /* nk.exe ISR 0x9F0BA2C4 acks by writing 0x1008 &= 0xFF1D; OEMInterruptEnable
            sub_9F0DF940 case 16 sets 0x100A=0xFFFF, 0x1008|=0xE2. */
-        case 0x1008: {
-            std::lock_guard<std::mutex> lk(int_mtx_);
-            int_status_ = value;
-            UpdateSideButtonInterruptLocked();
-            return;
-        }
-        case 0x100A: {
-            std::lock_guard<std::mutex> lk(int_mtx_);
-            int_enable_ = value;
-            UpdateSideButtonInterruptLocked();
-            return;
-        }
+        case 0x1008: emu_.Get<CasioPocketpostpetSideButtons>().WriteMask(value); return;
+        case 0x100A: emu_.Get<CasioPocketpostpetSideButtons>().ClearPending(value); return;
         /* sub_9F0B9890 RMW 0x1120 |= 8; bit0 read on the resume path (sub_9F0B991C @0x9F0B9A14). */
         case 0x1120: reg_1120_ = value; return;
         /* sub_9F0B9890 writes 0x100C=0 (@0x9F0B98AC) and 0x00A=0xFFFF (@0x9F0B9900). */
@@ -441,11 +414,12 @@ void CasioPocketpostpetAsic::SaveState(StateWriter& w) {
     w.Write("fill_src_lo", fill_src_lo_); w.Write("fill_src_hi", fill_src_hi_); w.Write("blit_src_bit", blit_src_bit_); w.Write("blit_mode", blit_mode_);
     w.Write("blit7_ctl", blit7_ctl_); w.Write("blit7_width", blit7_width_); w.Write("blit7_height", blit7_height_);
     w.Write("blit7_src_lo", blit7_src_lo_); w.Write("blit7_src_hi", blit7_src_hi_); w.Write("blit7_dst_lo", blit7_dst_lo_); w.Write("blit7_dst_hi", blit7_dst_hi_);
-    w.Write("int_status", int_status_); w.Write("int_enable", int_enable_);
+    emu_.Get<CasioPocketpostpetSideButtons>().SaveState(w);
     w.Write("reg_1000", reg_1000_);
     w.Write("reg_1002", reg_1002_); w.Write("reg_1010", reg_1010_); w.Write("reg_1134", reg_1134_);
     w.Write("reg_7a0", reg_7a0_); w.Write("reg_7a2", reg_7a2_); w.Write("reg_7a4", reg_7a4_);
-    w.Write("reg_40a", reg_40a_); w.Write("reg_406", reg_406_);
+    w.Write("reg_40a", reg_40a_); w.Write("reg_406", reg_406_); w.Write("reg_40c", reg_40c_);
+    w.Write("reg_0300", reg_0300_); w.Write("reg_0308", reg_0308_); w.Write("reg_030A", reg_030A_);
     for (uint16_t v : suspend_save_) w.Write("suspend_save", v);
     w.Write("reg_1130", reg_1130_);
     w.Write("reg_0A00", reg_0A00_); w.Write("reg_0A02", reg_0A02_);
@@ -464,12 +438,12 @@ void CasioPocketpostpetAsic::RestoreState(StateReader& r) {
     r.Read("fill_src_lo", fill_src_lo_); r.Read("fill_src_hi", fill_src_hi_); r.Read("blit_src_bit", blit_src_bit_); r.Read("blit_mode", blit_mode_);
     r.Read("blit7_ctl", blit7_ctl_); r.Read("blit7_width", blit7_width_); r.Read("blit7_height", blit7_height_);
     r.Read("blit7_src_lo", blit7_src_lo_); r.Read("blit7_src_hi", blit7_src_hi_); r.Read("blit7_dst_lo", blit7_dst_lo_); r.Read("blit7_dst_hi", blit7_dst_hi_);
-    r.Read("int_status", int_status_); r.Read("int_enable", int_enable_);
-    side_buttons_ = 0;
+    emu_.Get<CasioPocketpostpetSideButtons>().RestoreState(r);
     r.Read("reg_1000", reg_1000_);
     r.Read("reg_1002", reg_1002_); r.Read("reg_1010", reg_1010_); r.Read("reg_1134", reg_1134_);
     r.Read("reg_7a0", reg_7a0_); r.Read("reg_7a2", reg_7a2_); r.Read("reg_7a4", reg_7a4_);
-    r.Read("reg_40a", reg_40a_); r.Read("reg_406", reg_406_);
+    r.Read("reg_40a", reg_40a_); r.Read("reg_406", reg_406_); r.Read("reg_40c", reg_40c_);
+    r.Read("reg_0300", reg_0300_); r.Read("reg_0308", reg_0308_); r.Read("reg_030A", reg_030A_);
     for (uint16_t& v : suspend_save_) r.Read("suspend_save", v);
     r.Read("reg_1130", reg_1130_);
     r.Read("reg_0A00", reg_0A00_); r.Read("reg_0A02", reg_0A02_);
@@ -481,12 +455,7 @@ void CasioPocketpostpetAsic::RestoreState(StateReader& r) {
     uint8_t armed = 1; r.Read("dms_armed", armed); dms_armed_ = (armed != 0);
 }
 
-void CasioPocketpostpetAsic::PostRestore() {
-    std::lock_guard<std::mutex> lk(int_mtx_);
-    side_btn_int_asserted_ =
-        (side_buttons_ & int_status_ & int_enable_ & kSideBtnIntMask) != 0;
-    emu_.Get<Vr41xxGiu>().SetPinLevel(kSideBtnGiuPin, !side_btn_int_asserted_);
-}
+void CasioPocketpostpetAsic::PostRestore() { emu_.Get<CasioPocketpostpetSideButtons>().PostRestore(); }
 
 REGISTER_SERVICE(CasioPocketpostpetAsic);
 

@@ -38,6 +38,8 @@ void HostPenInput::Queue(const Pen& pen) {
     requests_->Request();
 }
 
+HostPenInput::Pen HostPenInput::ZoneEdge(bool down, int x, int y) { return Pen{down ? kZoneDown : kZoneUp, x, y}; }
+
 void HostPenInput::QueueEdge(bool down, int x, int y) { Queue(Pen{down ? kPenDown : kPenUp, x, y}); }
 
 void HostPenInput::Down(int x, int y) {
@@ -47,14 +49,25 @@ void HostPenInput::Down(int x, int y) {
 
 void HostPenInput::Up() { QueueEdge(false, 0, 0); }
 
-void HostPenInput::Track(int x, int y) {
-    const uint64_t packed = static_cast<uint64_t>(static_cast<uint32_t>(x)) |
-                            (static_cast<uint64_t>(static_cast<uint32_t>(y)) << 32);
-    latest_.store(packed, std::memory_order_relaxed);
+void HostPenInput::Track(int x, int y) { TrackContact(0u, x, y); }
+
+HostPenInput::Point HostPenInput::Latest() const { return ContactLatest(0u); }
+
+void HostPenInput::ContactDown(uint8_t contact, int x, int y) {
+    TrackContact(contact, x, y);
+    Queue(Pen{kContactDown, x, y, contact});
 }
 
-HostPenInput::Point HostPenInput::Latest() const {
-    const uint64_t packed = latest_.load(std::memory_order_relaxed);
+void HostPenInput::ContactUp(uint8_t contact) { Queue(Pen{kContactUp, 0, 0, contact}); }
+
+void HostPenInput::TrackContact(uint8_t contact, int x, int y) {
+    const uint64_t packed = static_cast<uint64_t>(static_cast<uint32_t>(x)) |
+                            (static_cast<uint64_t>(static_cast<uint32_t>(y)) << 32);
+    latest_[contact].store(packed, std::memory_order_relaxed);
+}
+
+HostPenInput::Point HostPenInput::ContactLatest(uint8_t contact) const {
+    const uint64_t packed = latest_[contact].load(std::memory_order_relaxed);
     return Point{static_cast<int>(static_cast<uint32_t>(packed)), static_cast<int>(static_cast<uint32_t>(packed >> 32))};
 }
 

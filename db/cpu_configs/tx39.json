@@ -9,6 +9,7 @@
     "llsc": false,
     "counter": false,
     "watch": false,
+    "parity_registers": "absent",
     "vr41xx_power_modes": false,
     "mips16": false,
     "mips16_syscall": false,

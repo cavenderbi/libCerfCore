@@ -115,6 +115,8 @@ public:
                 return ClearTypeMode();
             case kFbRegAllowUntrustedApps:
                 return emu_.Get<DeviceConfig>().Live()->guest_additions_allow_untrusted_apps ? 1u : 0u;
+            case CerfVirt::kFbRegDeveloperUnlock:
+                return emu_.Get<DeviceConfig>().Live()->guest_additions_developer_unlock ? 1u : 0u;
             case CerfVirt::kFbRegPanelWidth:  return Panel().width;
             case CerfVirt::kFbRegPanelHeight: return Panel().height;
             default:

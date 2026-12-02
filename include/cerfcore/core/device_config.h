@@ -65,6 +65,7 @@ constexpr bool kDefaultDoubleTapHelper    = true;
 constexpr bool kDefaultAutomaticCalibration = true;
 constexpr bool kDefaultShaderScreenshots  = true;
 constexpr bool kDefaultAllowUntrustedApps = false;
+constexpr bool kDefaultDeveloperUnlock    = false;
 
 std::string DefaultStorageFileName(std::string_view storage_id);
 
@@ -83,6 +84,7 @@ struct LiveDeviceSettings {
     bool                  guest_additions_cleartype            = false;
     bool                  guest_additions_cleartype_set        = false;
     bool                  guest_additions_allow_untrusted_apps = kDefaultAllowUntrustedApps;
+    bool                  guest_additions_developer_unlock     = kDefaultDeveloperUnlock;
     std::vector<uint32_t> guest_additions_palette;
 
     std::string share_folder;
@@ -134,7 +136,7 @@ struct DeviceConfig : public Service {
 
     std::string              rom_lumia800_user_area_erase;
 
-    std::string              rom_qcn;
+    std::string              rom_lumia800_qcn;
 
     std::string              rom_velo1_rom_upgrade_card;
 

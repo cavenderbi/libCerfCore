@@ -56,6 +56,8 @@ constexpr void VisitCpuSection(cerfengine::MipsCpuState& s, F& field) {
     field("cp0_lladdr", s.cp0_lladdr);
     field("cp0_xcontext", s.cp0_xcontext);
     field("cp0_ecc", s.cp0_ecc);
+    field("cp0_cacheerr", s.cp0_cacheerr);
+    field.Skip(s.cp0_pad);
     for (cerfengine::MipsTlbEntry& e : s.tlb) {
         field("tlb_vpn", e.vpn);
         field("tlb_page_mask", e.page_mask);

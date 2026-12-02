@@ -26,11 +26,13 @@ public:
         static constexpr uint16_t                                kBezelAdcX = 989u;
         static constexpr std::array<uint16_t, kHp600BezelZones> kBezelAdcY = {183u, 389u, 595u, 801u};
         const std::array<Hp600BezelName, kHp600BezelZones>& names = emu_.Get<Hp600BezelButtons>().Names();
-        std::array<RawTapButton, kHp600BezelZones>          buttons{};
+        std::array<DeviceTouchZone, kHp600BezelZones>       zones{};
         for (size_t zone = 0; zone < kHp600BezelZones; ++zone) {
-            buttons[zone] = RawTapButton{names[zone].id, names[zone].label, kBezelAdcX, kBezelAdcY[zone]};
+            zones[zone] = DeviceTouchZone{names[zone].id, names[zone].label, kBezelAdcX, kBezelAdcY[zone]};
         }
-        return RawTapButtons(buttons, [this](uint16_t x, uint16_t y) { emu_.Get<Hp600TouchPanel>().TapRaw(x, y); });
+        return TouchZoneButtons(
+            zones, [this](uint16_t x, uint16_t y) { emu_.Get<Hp600TouchPanel>().PressRaw(x, y); },
+            [this](uint16_t, uint16_t) { emu_.Get<Hp600TouchPanel>().ReleaseRaw(); });
     }
 };
 

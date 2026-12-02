@@ -1,5 +1,6 @@
 #include "msm8255_dal_remote_server.h"
 #include "msm8255_dal_remote_device.h"
+#include "msm8255_smd_queued_message.h"
 
 #include <cerfcore/boards/board_context.h>
 #include "msm8255_id.h"
@@ -9,6 +10,7 @@
 #include <cerfcore/state/state_stream.h>
 #include <cerfcore/socs/guest_cpu_reset.h>
 
+#include <algorithm>
 #include <cstdint>
 
 namespace cerfcore {
@@ -93,7 +95,10 @@ void Msm8255DalRemoteServer::RegisterDevice(Msm8255DalRemoteDevice* device) {
             "msm8255 dal remote server: two devices claim dal device id "
             "0x%08X", device->DeviceId());
     }
-    devices_.push_back(device);
+    const auto at = std::find_if(devices_.begin(), devices_.end(), [device](auto* other) {
+        return other->DeviceId() > device->DeviceId();
+    });
+    devices_.insert(at, device);
 }
 
 Msm8255DalRemoteDevice* Msm8255DalRemoteServer::FindDevice(
@@ -116,15 +121,12 @@ uint32_t Msm8255DalRemoteServer::RequireSlot(uint32_t handle) const {
 }
 
 uint32_t Msm8255DalRemoteServer::Answer(uint32_t in_pa, uint32_t in_avail,
-                                        uint32_t out_pa, uint32_t out_cap,
-                                        uint32_t& consumed) {
+                                        uint32_t ring_bytes, uint32_t out_pa,
+                                        uint32_t out_cap, uint32_t& consumed) {
     auto& mem = emu_.Get<EmulatedMemory>();
 
-    if (in_avail < kHdrBytes) {
-        emu_.Get<Fatal>().Die(
-            "msm8255 dal remote server: %u bytes are queued, which is short of "
-            "the %u-byte message header", in_avail, kHdrBytes);
-    }
+    consumed = 0u;
+    if (in_avail < kHdrBytes) return 0u;
 
     const uint32_t word0 = mem.ReadWord(in_pa + kOffWord0);
     const uint32_t word1 = mem.ReadWord(in_pa + kOffWord1);
@@ -137,10 +139,15 @@ uint32_t Msm8255DalRemoteServer::Answer(uint32_t in_pa, uint32_t in_avail,
             "msm8255 dal remote server: the message carries tag 0x%02X, and "
             "only 0x%02X is modeled", tag, kTag);
     }
-    if (len < kHdrBytes || len > in_avail) {
+    if (len < kHdrBytes) {
         emu_.Get<Fatal>().Die(
-            "msm8255 dal remote server: the message declares %u bytes and %u "
-            "are queued", len, in_avail);
+            "msm8255 dal remote server: the message declares %u bytes, short of "
+            "its %u-byte header", len, kHdrBytes);
+    }
+    if (!emu_.Get<Msm8255SmdQueuedMessage>().Complete("dal remote server", kHdrBytes,
+                                                      len - kHdrBytes, in_avail,
+                                                      ring_bytes)) {
+        return 0u;
     }
     consumed = len;
 

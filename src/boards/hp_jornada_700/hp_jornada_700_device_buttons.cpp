@@ -20,14 +20,16 @@ public:
     }
 
     std::vector<ButtonSpec> BoardButtons() override {
-        static constexpr uint16_t     kBezelAdcX = 49;
-        static constexpr RawTapButton kBezel[]   = {
+        static constexpr uint16_t        kBezelAdcX = 49;
+        static constexpr DeviceTouchZone kBezel[]   = {
             { "settings",     "Settings",     kBezelAdcX, 212 },
             { "backup",       "HP backup",    kBezelAdcX, 415 },
             { "dialer",       "HP dialer",    kBezelAdcX, 640 },
             { "media_player", "Media player", kBezelAdcX, 865 },
         };
-        return RawTapButtons(kBezel, [this](uint16_t x, uint16_t y) { emu_.Get<HpJornada700Touch>().TapRawAdc(x, y); });
+        return TouchZoneButtons(
+            kBezel, [this](uint16_t x, uint16_t y) { emu_.Get<HpJornada700Touch>().PressRawAdc(x, y); },
+            [this](uint16_t, uint16_t) { emu_.Get<HpJornada700Touch>().ReleaseRawAdc(); });
     }
 };
 

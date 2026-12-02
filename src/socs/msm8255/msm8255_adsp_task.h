@@ -22,6 +22,7 @@ public:
     virtual uint32_t Module() const = 0;
     virtual void Command(const Msm8255AdspCommand& command) = 0;
     virtual void Reset() {}
+    virtual void EnableChanged(bool) {}
 
     virtual void SaveState(StateWriter&) {}
     virtual void RestoreState(StateReader&) {}

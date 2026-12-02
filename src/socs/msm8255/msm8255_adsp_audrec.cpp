@@ -60,13 +60,16 @@ constexpr uint32_t kMsgUpPacketReady = 0x0002u;
 constexpr uint32_t kMsgMemCfgDone    = 0x0003u;
 
 
-constexpr uint32_t kEncodeEnable = 0x8000u;
-constexpr uint32_t kEncTypeAac   = 0x01u;
+constexpr uint32_t kEncodeEnable  = 0x8000u;
+constexpr uint32_t kEncTypeAac    = 0x01u;
+constexpr uint32_t kEncTypeExtWav = 0x0Fu;
 constexpr uint32_t kStereoModeMono   = 0u;
 constexpr uint32_t kStereoModeStereo = 1u;
 
-constexpr uint32_t kAacFrameSamples = 1024u;
-constexpr uint32_t kPacketSlotBytes = 1544u;
+constexpr uint32_t kAacFrameSamples    = 1024u;
+constexpr uint32_t kAacPacketSlotBytes = 1544u;
+constexpr uint32_t kPcmSampleBytes     = 2u;
+constexpr uint32_t kFrameLengthMax     = 0xFFFFu;
 constexpr uint32_t kOffFrameCountLsw = 0u;
 constexpr uint32_t kOffFrameCountMsw = 2u;
 constexpr uint32_t kOffFrameLength   = 4u;
@@ -118,6 +121,10 @@ public:
                               cmd_id, command.queue, slot_.module);
     }
 
+    void EnableChanged(bool enabled) override {
+        if (!enabled) Stop();
+    }
+
     void Reset() override {
         Stop();
         ring_pa_      = 0u;
@@ -130,25 +137,31 @@ public:
     }
 
     void Start(const Msm8255AudrecEncoding& encoding) {
-        if (ring_slots_ == 0u || (encoding.enc_type & ~kEncodeEnable) != kEncTypeAac ||
-            encoding.sample_rate_hz == 0u || encoding.quality < kQualityMin || encoding.quality > kQualityMax ||
-            (encoding.stereo_mode != kStereoModeMono && encoding.stereo_mode != kStereoModeStereo)) {
+        const uint32_t format = encoding.enc_type & ~kEncodeEnable;
+        if (ring_slots_ == 0u || encoding.sample_rate_hz == 0u ||
+            (encoding.stereo_mode != kStereoModeMono && encoding.stereo_mode != kStereoModeStereo) ||
+            !EncoderWordModeled(format, encoding.encoder_word, encoding.stereo_mode)) {
             emu_.Get<Fatal>().Die(
-                "msm8255 adsp audrec: recording type 0x%04X at %u Hz, stereo mode %u, quality 0x%04X, ring of %u slots "
-                "is not modeled",
-                encoding.enc_type, encoding.sample_rate_hz, encoding.stereo_mode, encoding.quality, ring_slots_);
+                "msm8255 adsp audrec: recording type 0x%04X at %u Hz, stereo mode %u, encoder word 0x%04X, ring of %u "
+                "slots is not modeled",
+                encoding.enc_type, encoding.sample_rate_hz, encoding.stereo_mode, encoding.encoder_word, ring_slots_);
         }
-        stereo_mode_ = encoding.stereo_mode;
-        sample_rate_ = encoding.sample_rate_hz;
-        quality_     = encoding.quality;
+        format_       = format;
+        stereo_mode_  = encoding.stereo_mode;
+        sample_rate_  = encoding.sample_rate_hz;
+        encoder_word_ = encoding.encoder_word;
         OpenHost();
         samples_.SetOscRate(encoding.sample_rate_hz, 1u);
-        next_frame_tick_ = samples_.Now() + kAacFrameSamples;
+        next_frame_tick_ = samples_.Now() + FrameSamples();
         recording_       = true;
         Rearm();
     }
 
     void Stop() {
+        if (recording_) {
+            LOG(SocIis, "msm8255 adsp audrec: module 0x%08X stops recording after %u frames\n", slot_.module,
+                frame_count_);
+        }
         recording_ = false;
         clock_->Disarm(frame_event_);
         encoder_.Close();
@@ -163,9 +176,10 @@ public:
         w.Write("audrec_write_count", write_count_);
         w.Write("audrec_read_count", read_count_);
         w.Write("audrec_frame_count", frame_count_);
+        w.Write("audrec_format", format_);
         w.Write("audrec_stereo_mode", stereo_mode_);
         w.Write("audrec_sample_rate", sample_rate_);
-        w.Write("audrec_quality", quality_);
+        w.Write("audrec_encoder_word", encoder_word_);
         w.Write<uint8_t>("audrec_recording", recording_ ? 1u : 0u);
         w.Write("audrec_next_frame_tick", next_frame_tick_);
         samples_.Save(w, "audrec_sample_clock_");
@@ -186,9 +200,10 @@ public:
         r.Read("audrec_write_count", write_count_);
         r.Read("audrec_read_count", read_count_);
         r.Read("audrec_frame_count", frame_count_);
+        r.Read("audrec_format", format_);
         r.Read("audrec_stereo_mode", stereo_mode_);
         r.Read("audrec_sample_rate", sample_rate_);
-        r.Read("audrec_quality", quality_);
+        r.Read("audrec_encoder_word", encoder_word_);
         r.Read("audrec_recording", recording);
         r.Read("audrec_next_frame_tick", next_frame_tick_);
         samples_.Restore(r, "audrec_sample_clock_");
@@ -214,23 +229,56 @@ public:
     }
 
 private:
-    uint32_t Channels() const { return stereo_mode_ == kStereoModeStereo ? kStereoChannels : kMonoChannels; }
+    static uint32_t ChannelsOf(uint32_t stereo_mode) {
+        return stereo_mode == kStereoModeStereo ? kStereoChannels : kMonoChannels;
+    }
+
+    static bool EncoderWordModeled(uint32_t format, uint32_t word, uint32_t stereo_mode) {
+        if (format == kEncTypeAac) return word >= kQualityMin && word <= kQualityMax;
+        if (format == kEncTypeExtWav) {
+            return word != 0u && uint64_t{word} * ChannelsOf(stereo_mode) * kPcmSampleBytes <= kFrameLengthMax;
+        }
+        return false;
+    }
+
+    uint32_t Channels() const { return ChannelsOf(stereo_mode_); }
+
+    uint32_t FrameSamples() const { return format_ == kEncTypeExtWav ? encoder_word_ : kAacFrameSamples; }
+
+    uint32_t SlotBytes() const {
+        if (format_ == kEncTypeExtWav) return kOffFrameData + static_cast<uint32_t>(FrameValues()) * kPcmSampleBytes;
+        return kAacPacketSlotBytes;
+    }
+
+    void OpenMic() {
+        mic_.Clear();
+        mic_.Request(sample_rate_, static_cast<uint16_t>(Channels()), kMicSampleBits);
+    }
+
+    void OpenPcm() {
+        OpenMic();
+        LOG(SocIis, "msm8255 adsp audrec: module 0x%08X records %u Hz, %u channels of PCM in frames of %u samples\n",
+            slot_.module, sample_rate_, Channels(), FrameSamples());
+    }
 
     void OpenEncoder() {
         const uint32_t channels = Channels();
         const uint32_t bit_rate =
-            static_cast<uint32_t>((uint64_t{quality_} * sample_rate_ * channels) >> kQualityFractionBits);
+            static_cast<uint32_t>((uint64_t{encoder_word_} * sample_rate_ * channels) >> kQualityFractionBits);
         if (!encoder_.Open(sample_rate_, channels, bit_rate) || encoder_.FrameSamples() != kAacFrameSamples) {
             emu_.Get<Fatal>().Die("msm8255 adsp audrec: the host AAC encoder for %u Hz, %u channels, %u bit/s does not open",
                                   sample_rate_, channels, bit_rate);
         }
-        mic_.Clear();
-        mic_.Request(sample_rate_, static_cast<uint16_t>(channels), kMicSampleBits);
+        OpenMic();
         LOG(SocIis, "msm8255 adsp audrec: module 0x%08X records %u Hz, %u channels, %u bit/s\n", slot_.module,
             sample_rate_, channels, bit_rate);
     }
 
     void OpenHost() {
+        if (format_ == kEncTypeExtWav) {
+            OpenPcm();
+            return;
+        }
         OpenEncoder();
         packets_.clear();
         history_.clear();
@@ -244,6 +292,10 @@ private:
     }
 
     void ReopenHost() {
+        if (format_ == kEncTypeExtWav) {
+            OpenPcm();
+            return;
+        }
         OpenEncoder();
         const std::vector<int16_t> replay = std::move(history_);
         history_.clear();
@@ -251,7 +303,7 @@ private:
         for (size_t at = 0; at + FrameValues() <= replay.size(); at += FrameValues()) Encode(&replay[at], discarded);
     }
 
-    size_t FrameValues() const { return static_cast<size_t>(kAacFrameSamples) * Channels(); }
+    size_t FrameValues() const { return static_cast<size_t>(FrameSamples()) * Channels(); }
 
     void Encode(const int16_t* frame, std::vector<std::vector<uint8_t>>& packets) {
         if (!encoder_.Encode(frame, packets)) {
@@ -262,7 +314,14 @@ private:
         if (history_.size() > keep) history_.erase(history_.begin(), history_.end() - static_cast<ptrdiff_t>(keep));
     }
 
+    std::vector<uint8_t> NextPcmFrame() {
+        std::vector<uint8_t> frame(FrameValues() * kPcmSampleBytes, 0u);
+        if (mic_.Take(frame.data(), frame.size()) != 0u) activity_->MarkRx();
+        return frame;
+    }
+
     std::vector<uint8_t> NextFrame() {
+        if (format_ == kEncTypeExtWav) return NextPcmFrame();
         pcm_.assign(FrameValues(), 0);
         if (mic_.Take(reinterpret_cast<uint8_t*>(pcm_.data()), pcm_.size() * sizeof(int16_t)) != 0u) {
             activity_->MarkRx();
@@ -273,7 +332,7 @@ private:
         }
         std::vector<uint8_t> frame = std::move(packets_.front());
         packets_.erase(packets_.begin());
-        if (frame.size() > kPacketSlotBytes - kOffFrameData) {
+        if (frame.size() > kAacPacketSlotBytes - kOffFrameData) {
             emu_.Get<Fatal>().Die("msm8255 adsp audrec: an AAC frame of %zu bytes exceeds the packet slot", frame.size());
         }
         return frame;
@@ -306,14 +365,14 @@ private:
         } else {
             emu_.Get<Msm8255Adsp>().PostMessage(slot_.module, kMsgFatalError, kMsm8255AdspWidth16, {kFatalErrorNoPacket});
         }
-        next_frame_tick_ += kAacFrameSamples;
+        next_frame_tick_ += FrameSamples();
         Rearm();
     }
 
     void WritePacket() {
         const std::vector<uint8_t> frame = NextFrame();
         auto&          mem  = emu_.Get<EmulatedMemory>();
-        const uint32_t slot = ring_pa_ + (write_count_ % ring_slots_) * kPacketSlotBytes;
+        const uint32_t slot = ring_pa_ + (write_count_ % ring_slots_) * SlotBytes();
         mem.WriteHalf(slot + kOffFrameCountLsw, static_cast<uint16_t>(msm8255_reg_fields::Low(frame_count_)));
         mem.WriteHalf(slot + kOffFrameCountMsw, static_cast<uint16_t>(msm8255_reg_fields::High(frame_count_)));
         mem.WriteHalf(slot + kOffFrameLength, static_cast<uint16_t>(frame.size()));
@@ -339,9 +398,10 @@ private:
     uint32_t                write_count_ = 0u;
     uint32_t                read_count_  = 0u;
     uint32_t                frame_count_ = 0u;
+    uint32_t                format_      = kEncTypeAac;
     uint32_t                stereo_mode_ = kStereoModeMono;
     uint32_t                sample_rate_ = 0u;
-    uint32_t                quality_     = 0u;
+    uint32_t                encoder_word_ = 0u;
     bool                    recording_   = false;
     uint64_t                next_frame_tick_ = 0u;
     AudioActivity*          activity_    = nullptr;

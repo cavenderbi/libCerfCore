@@ -7,7 +7,6 @@
 
 #include <cstdint>
 #include <functional>
-#include <mutex>
 #include <vector>
 
 namespace cerfcore {
@@ -36,10 +35,6 @@ public:
     void SaveState(StateWriter& w) override;
     void RestoreState(StateReader& r) override;
     void PostRestore() override;
-
-    /* keybddr.dll side-button IST (SYSINTR 16): mask = ASIC 0x1004 line bit; a 0xE2
-       line (0x1004 sub_1361FA0 / sub_1361CD8) drives the ASIC interrupt output. */
-    void SetSideButton(uint16_t mask, bool pressed);
 
     bool SpeakerMuted() const;
     bool MicPowered() const;
@@ -85,15 +80,7 @@ private:
     void     RunBlitLocked();
     void     RunBlit7Locked();
     void     MaybePublishDisplaySize();
-    void     UpdateSideButtonInterruptLocked();
     void     NotifyAudioControl();
-
-    /* nk.exe ISR 0x9F0BA2C4 gates the ASIC interrupt on (0x1008 & 0x100A) & 0xE2;
-       its output is GIU pin 9 (GIUINTSTATL bit9, cleared by writing 0x200 to
-       0xAB000108). GIU pin 9 is level/active-low (sub_9F0B9754: GIUINTTYPL bit9=0,
-       GIUINTALSELL bit9=0, GIUINTENL bit9=1), so an asserted interrupt drives it low. */
-    static constexpr uint16_t kSideBtnIntMask = 0xE2u;
-    static constexpr int      kSideBtnGiuPin  = 9;
 
     std::vector<uint8_t> fb_;
 
@@ -126,19 +113,6 @@ private:
     uint16_t blit7_dst_lo_ = 0;
     uint16_t blit7_dst_hi_ = 0;
 
-    /* nk.exe ISR 0x9F0BA2C4: interrupt STATUS 0x1008 / ENABLE 0x100A / 0x100C; causes 0xE2
-       drive GIU pin 9 (SYSINTR 16). No modeled source raises a cause yet. */
-    uint16_t int_status_ = 0;
-    uint16_t int_enable_ = 0;
-
-    /* keybddr.dll scan sub_1361FA0 reads ASIC 0x1004 (dword_1365130+4) as the side-button
-       status: bits {1,2,5,6,7} pressed (dispatch sub_1361CD8 -> VK table dword_13604F0
-       "df 00 00 00 79": bit2->VK 0xDF, bit1->VK 0x79, bits5/6/7 interrupt-only). */
-    uint16_t side_buttons_ = 0;
-
-    std::mutex int_mtx_;
-    bool       side_btn_int_asserted_ = false;
-
     /* nk.exe sub_9F0B9890 (ASIC re-init) RMWs 0x1120 |= 8 (bit3, read 0x9F0B989C / write
        0x9F0B98A8); ISR sub_9F0B991C @0x9F0B9A14 reads bit0 (wake-status, PMUINTREG-gated). */
     uint16_t reg_1120_ = 0;
@@ -157,6 +131,10 @@ private:
     uint16_t reg_7a4_  = 0;
     uint16_t reg_40a_  = 0;
     uint16_t reg_406_  = 0;
+    uint16_t reg_40c_  = 0;
+    uint16_t reg_0300_ = 0;
+    uint16_t reg_0308_ = 0;
+    uint16_t reg_030A_ = 0;
 
     /* nk.exe sub_9F0B8720 suspend: reads 0x010-0x01E; RMW 0x1130. */
     uint16_t suspend_save_[8] = {};

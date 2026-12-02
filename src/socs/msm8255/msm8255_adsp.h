@@ -34,6 +34,7 @@ public:
 
     void RegisterTask(Msm8255AdspTask* task);
     void SetModuleEnabled(uint32_t module, bool enabled);
+    bool ModuleEnabled(uint32_t module) const;
     void PostMessage(uint32_t module, uint32_t msg_id, uint32_t width,
                      const std::vector<uint32_t>& payload);
 

@@ -345,10 +345,10 @@ void Msm8255ModemPeer::ServiceSmdData(uint32_t cid, uint32_t rec,
         uint32_t sent     = 0u;
         if (to_router) {
             sent = emu_.Get<Msm8255RpcRouterPeer>().Answer(
-                in_pa, in_avail, out_stage.WriteBasePa(), out_cap, consumed);
+                in_pa, in_avail, half, out_stage.WriteBasePa(), out_cap, consumed);
         } else if (to_dal) {
             sent = emu_.Get<Msm8255DalRemoteServer>().Answer(
-                in_pa, in_avail, out_stage.WriteBasePa(), out_cap, consumed);
+                in_pa, in_avail, half, out_stage.WriteBasePa(), out_cap, consumed);
         } else if (to_diag) {
             sent = emu_.Get<Msm8255SmdPacketChannel>().Answer(
                 emu_.Get<Msm8255DiagControlPeer>(), in_pa, in_avail, half,

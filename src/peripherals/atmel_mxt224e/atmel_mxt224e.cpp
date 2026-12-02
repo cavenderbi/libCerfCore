@@ -16,7 +16,7 @@ namespace {
 
 constexpr MaxTouchLayout kLayout{kMxt224eFamilyId, kMxt224eVariantId, kMxt224eVersion, kMxt224eBuild,
                                  kMxt224eMatrixX,  kMxt224eMatrixY,   false,           kMxt224eObjects,
-                                 kMxtT46,          kMxt224eT46ModeOff};
+                                 kMxtT46,          kMxt224eT46ModeOff, kMxt224eFreeRun};
 
 constexpr uint8_t  kModeMax      = 6u;
 constexpr uint16_t kRangeMin     = 127u;

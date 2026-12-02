@@ -93,21 +93,8 @@ public:
 
     void WriteHalf(uint32_t addr, uint16_t value) override;
 
-    void SetPen(bool down, uint16_t pos_x, uint16_t pos_y) override {
-        {
-            std::lock_guard<std::mutex> lk(mtx_);
-            host_pen_.Pen(down, pos_x, pos_y);
-        }
-        host_pen_.Wake();
-    }
-
-    void SyntheticTap(uint16_t pos_x, uint16_t pos_y) override {
-        {
-            std::lock_guard<std::mutex> lk(mtx_);
-            host_pen_.Tap(pos_x, pos_y);
-        }
-        host_pen_.Wake();
-    }
+    void SetPen(bool down, uint16_t pos_x, uint16_t pos_y) override { host_pen_.Host(down, pos_x, pos_y); }
+    void SetZonePen(bool down, uint16_t pos_x, uint16_t pos_y) override { host_pen_.Zone(down, pos_x, pos_y); }
 
     void SaveState(StateWriter& w) override;
     void RestoreState(StateReader& r) override;
@@ -173,7 +160,6 @@ private:
     uint16_t cmd_    = kCmdReset;
     uint16_t state_  = kStDisable;
     uint16_t set_index_ = 0u;
-    uint16_t synthetic_hold_ = 0u;
     uint64_t interval_start_ = 0u;
     bool     penstp_    = false;
     bool     stalled_   = false;
@@ -326,7 +312,6 @@ void Vr4101Piu::FinishSetLocked() {
         state_ = kStStandby;
         return;
     }
-    if (synthetic_hold_ != 0u && --synthetic_hold_ == 0u) PenEdgeLocked(false);
     if ((cnt_ & kScanStop) || !(cnt_ & kSeqEn)) {
         cnt_ = static_cast<uint16_t>(cnt_ & ~(kScanStop | kSeqEn));
         StopLocked(kStStandby);
@@ -402,16 +387,9 @@ void Vr4101Piu::PenEdgeLocked(bool down) {
 
 void Vr4101Piu::ApplyHostPenLocked() {
     if (const std::optional<Vr41xxPiuPenPoint> p = host_pen_.TakePen()) {
-        pen_.x          = p->x;
-        pen_.y          = p->y;
-        synthetic_hold_ = 0u;
+        pen_.x = p->x;
+        pen_.y = p->y;
         if (p->down != pen_.down) PenEdgeLocked(p->down);
-    }
-    if (const std::optional<Vr41xxPiuPenPoint> t = host_pen_.TakeTap(); t && !pen_.down) {
-        pen_.x          = t->x;
-        pen_.y          = t->y;
-        synthetic_hold_ = cerf_vr41xx_piu_detail::kSyntheticHoldScans;
-        PenEdgeLocked(true);
     }
 }
 
@@ -422,7 +400,7 @@ void Vr4101Piu::ResetLocked() {
     stbl_  = kStblReset;
     cmd_   = kCmdReset;
     state_ = kStDisable;
-    set_index_ = synthetic_hold_ = 0u;
+    set_index_ = 0u;
     penstp_ = stalled_ = final_set_ = false;
     PublishLocked();
 }
@@ -445,7 +423,6 @@ void Vr4101Piu::SaveState(StateWriter& w) {
     w.Write("cmd", cmd_);
     w.Write("state", state_);
     w.Write("set_index", set_index_);
-    w.Write("synthetic_hold", synthetic_hold_);
     w.Write("interval_start", interval_start_);
     w.Write<uint8_t>("penstp", penstp_ ? 1u : 0u);
     w.Write<uint8_t>("stalled", stalled_ ? 1u : 0u);
@@ -467,7 +444,6 @@ void Vr4101Piu::RestoreState(StateReader& r) {
     r.Read("cmd", cmd_);
     r.Read("state", state_);
     r.Read("set_index", set_index_);
-    r.Read("synthetic_hold", synthetic_hold_);
     r.Read("interval_start", interval_start_);
     r.Read("penstp", penstp);
     r.Read("stalled", stalled);
@@ -477,7 +453,6 @@ void Vr4101Piu::RestoreState(StateReader& r) {
     penstp_    = penstp != 0u;
     stalled_   = stalled != 0u;
     final_set_ = final_set != 0u;
-    synthetic_hold_ = 0u;
     host_pen_.Clear();
     clock_->Disarm(event_);
 }

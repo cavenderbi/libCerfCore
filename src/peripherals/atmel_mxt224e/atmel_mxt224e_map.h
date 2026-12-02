@@ -53,8 +53,16 @@ inline constexpr std::array<MaxTouchObject, kMxt224eObjectCount> kMxt224eObjects
     {kMxtT47, kMxt224eT47Start, 10u, 0u},  {kMxtT48, kMxt224eT48Start, 54u, 1u},
 }};
 
+inline constexpr std::array<MaxTouchFreeRunCurve, 4> kMxt224eFreeRun = {{
+    {16u, {532.3, 287.2, 234.2, 197.3, 170.2, 150.2, 134.2, 121.3, 110.2, 101.3, 94.2}},
+    {18u, {484.3, 273.3, 224.3, 190.2, 165.3, 146.2, 130.2, 118.2, 108.3, 99.2, 92.3}},
+    {20u, {443.2, 259.2, 215.2, 183.2, 160.3, 142.2, 127.2, 116.3, 106.2, 98.2, 90.2}},
+    {22u, {409.3, 247.2, 206.2, 177.3, 155.2, 138.2, 124.3, 113.3, 104.3, 96.3, 89.3}},
+}};
+
 static_assert(MxtLayoutConsistent(kMxt224eObjects));
 static_assert(MxtMapEnd(kMxt224eObjects) == kMxt224eMapEnd);
 static_assert(MxtReportIdCount(kMxt224eObjects) == 18u);
+static_assert(MxtFreeRunOrdered(kMxt224eFreeRun));
 
 }

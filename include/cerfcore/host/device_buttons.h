@@ -3,6 +3,7 @@
 #include "../core/service.h"
 #include "machine_indicators.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -14,6 +15,13 @@ namespace cerfcore {
 
 class CerfEmulator;
 
+struct DeviceTouchZone {
+    const char* id;
+    const char* name;
+    uint16_t    x;
+    uint16_t    y;
+};
+
 class DeviceButtons : public Service {
 public:
     using Service::Service;
@@ -22,23 +30,20 @@ public:
     void OnReady() override;
 
 protected:
+    using ZoneEdge = std::function<void(uint16_t, uint16_t)>;
+
     struct ButtonSpec {
         std::string           id;
         std::string           name;
         std::function<void()> press;
-    };
-
-    struct RawTapButton {
-        const char* id;
-        const char* name;
-        uint16_t    x;
-        uint16_t    y;
+        std::function<void()> release;
+        bool                  pointer = false;
     };
 
     virtual std::vector<ButtonSpec> BoardButtons() = 0;
 
-    std::vector<ButtonSpec> RawTapButtons(std::span<const RawTapButton> buttons,
-                                          std::function<void(uint16_t, uint16_t)> tap) const;
+    std::vector<ButtonSpec> TouchZoneButtons(std::span<const DeviceTouchZone> zones, ZoneEdge press,
+                                             ZoneEdge release) const;
 
 private:
     class WiredButton final : public MachineButton {
@@ -46,13 +51,16 @@ private:
         WiredButton(CerfEmulator& emu, ButtonSpec spec) : MachineButton(emu), spec_(std::move(spec)) {}
         std::string ObjectId() const override { return spec_.id; }
         std::string ObjectName() const override { return spec_.name; }
-        bool        Momentary() const override { return true; }
+
+        void Lift();
+        void Forget() { engaged_.store(false, std::memory_order_release); }
 
     private:
         bool Pressed() override;
-        void Released() override {}
+        void Released() override;
 
-        ButtonSpec spec_;
+        ButtonSpec        spec_;
+        std::atomic<bool> engaged_{false};
     };
 
     std::vector<std::unique_ptr<WiredButton>> buttons_;

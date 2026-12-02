@@ -1,5 +1,6 @@
 #include "../../core/board_parts.h"
 #include "../atmel_maxtouch/maxtouch_controller.h"
+#include "../atmel_mxt224e/atmel_mxt224e_map.h"
 #include "atmel_mxt224_map.h"
 #include "atmel_mxt224_part_id.h"
 #include <cerfcore/core/byte_order.h>
@@ -17,7 +18,8 @@ constexpr const auto& kObjects = kMxt224Objects;
 
 constexpr uint16_t kT28ModeOff = 2u;
 
-constexpr MaxTouchLayout kLayout{0x80u, 0x01u, 0x16u, 0xABu, 16u, 14u, true, kObjects, kMxtT28, kT28ModeOff};
+constexpr MaxTouchLayout kLayout{0x80u, 0x01u, 0x16u, 0xABu, 16u, 14u, true, kObjects, kMxtT28, kT28ModeOff,
+                                 kMxt224eFreeRun};
 
 constexpr uint16_t kT20GripFirstOff = 1u;
 constexpr uint16_t kT20GripLastOff  = 4u;
@@ -26,7 +28,6 @@ constexpr uint16_t kT20SzThr1Off    = 7u;
 constexpr uint16_t kT20SzThr2Off    = 8u;
 constexpr uint16_t kT28CmdOff       = 1u;
 constexpr uint8_t  kModeMax         = 4u;
-constexpr uint8_t  kFreeRun         = 255u;
 constexpr uint8_t  kRelUpdate       = 0x40u;
 
 constexpr std::array<uint8_t, 6> kUnmodeledEnables = {kMxtT15, kMxtT19, kMxtT23, kMxtT24, kMxtT25, kMxtT27};
@@ -65,9 +66,6 @@ protected:
             fatal.Die("atmel mxt224: T28 CTRL 0x%02X CMD 0x%02X", at(kMxtT28, 0u), at(kMxtT28, kT28CmdOff));
         }
         if (at(kMxtT28, kT28ModeOff) > kModeMax) fatal.Die("atmel mxt224: T28 MODE %u", at(kMxtT28, kT28ModeOff));
-        for (const uint16_t off : {kMxtT7IdleAcqIntOff, kMxtT7ActvAcqIntOff}) {
-            if (at(kMxtT7, off) == kFreeRun) fatal.Die("atmel mxt224: T7 byte %u selects free-run acquisition", off);
-        }
         if ((at(kMxtT9, kMxtT9YEdgeCtrlOff) & kRelUpdate) != 0u) {
             fatal.Die("atmel mxt224: T9 YEDGECTRL 0x%02X", at(kMxtT9, kMxtT9YEdgeCtrlOff));
         }

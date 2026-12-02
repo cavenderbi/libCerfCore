@@ -2,12 +2,18 @@
 #include <cerfcore/host/keyboard_input.h>
 #include <cerfcore/host/keyboard_map.h>
 #include <cerfcore/host/keyboard_router.h>
+#include <cerfcore/host/machine_indicators.h>
+#include <cerfcore/host/machine_object_tree.h>
+#include <cerfcore/state/hibernation.h>
 #include "../../peripherals/qualcomm_pm8058/pm8058_keypad.h"
 #include "../../peripherals/qualcomm_pm8058/pm8058_power_key.h"
 #include <cerfcore/boards/board_context.h>
 #include "nokia_sea_ray_family_id.h"
 #include "nokia_sea_ray_power_key_code.h"
+#include "nokia_sea_ray_touch_keys.h"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace cerfcore {
@@ -26,7 +32,10 @@ public:
         return bd && bd->GetBoardFamilyId() == BoardFamilyId::NokiaSeaRay;
     }
 
-    void OnReady() override { emu_.Get<KeyboardRouter>().Register(this); }
+    void OnReady() override {
+        emu_.Get<KeyboardRouter>().Register(this);
+        emu_.Get<Hibernation>().RegisterPostRestoreListener([this] { touch_keys_down_.fill(false); });
+    }
 
     void OnHostKey(uint8_t vk, bool key_up) override {
         uint32_t code = 0;
@@ -35,9 +44,28 @@ public:
             emu_.Get<Pm8058PowerKey>().SetPressed(!key_up);
             return;
         }
+        if (code >= kNokiaSeaRayTouchKeyCodeBase && code < NokiaSeaRayTouchKeyCode(kNokiaSeaRayTouchKeys.size())) {
+            SetTouchKey(code - kNokiaSeaRayTouchKeyCodeBase, !key_up);
+            return;
+        }
         emu_.Get<Pm8058Keypad>().SetKeyPressed(code >> kRowShift,
                                                code & kColMask, !key_up);
     }
+
+private:
+    void SetTouchKey(size_t index, bool down) {
+        if (touch_keys_down_[index] == down) return;
+        touch_keys_down_[index] = down;
+        auto* button = dynamic_cast<MachineButton*>(
+            emu_.Get<MachineObjectTree>().Find({kNokiaSeaRayTouchKeys[index].id}));
+        if (down) {
+            button->Down();
+        } else {
+            button->Up();
+        }
+    }
+
+    std::array<bool, kNokiaSeaRayTouchKeys.size()> touch_keys_down_{};
 };
 
 }

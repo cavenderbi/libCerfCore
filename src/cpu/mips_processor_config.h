@@ -8,6 +8,8 @@
 
 namespace cerfcore {
 
+enum class MipsParityRegisters { kAbsent, kVr4100Parity, kVr4100Compatible, kVr5000Parity };
+
 class MipsProcessorConfig : public Service {
 public:
     using Service::Service;
@@ -42,8 +44,16 @@ public:
     bool HasCp0Reg(uint32_t rd) const {
         if (rd == cerfengine::MipsCp0::kCount   || rd == cerfengine::MipsCp0::kCompare) return HasCounter();
         if (rd == cerfengine::MipsCp0::kWatchLo || rd == cerfengine::MipsCp0::kWatchHi) return HasWatch();
+        if (rd == cerfengine::MipsCp0::kCacheErr) return HasVr4100ParityRegisters();
         return true;
     }
+
+    bool HasVr4100ParityRegisters() const {
+        return parity_registers_ == MipsParityRegisters::kVr4100Parity ||
+               parity_registers_ == MipsParityRegisters::kVr4100Compatible;
+    }
+
+    bool HasVr4100CacheParity() const { return parity_registers_ == MipsParityRegisters::kVr4100Parity; }
 
 private:
     uint32_t     prid_           = 0;
@@ -56,6 +66,7 @@ private:
     uint32_t     status_reset_    = 0;
     uint32_t     status_writable_ = 0;
     cerfengine::MipsIsaLevel isa_level_ = cerfengine::MipsIsaLevel::kMips1;
+    MipsParityRegisters      parity_registers_ = MipsParityRegisters::kAbsent;
 
     bool fpu_                = false;
     bool llsc_               = false;
