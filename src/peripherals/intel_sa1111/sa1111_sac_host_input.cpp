@@ -1,9 +1,12 @@
 #include "sa1111_sac_host_input.h"
 
+#include <cerfcore/core/byte_order.h>
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/core/instance_threads.h>
 #include "../../core/board_parts.h"
 #include "intel_sa1111_part_id.h"
+#include "sa1111_audio_switch.h"
+#include "sa1111_l3_codec.h"
 #include "../../host/audio_activity.h"
 #include "../../execution/guest_cycle_clock.h"
 
@@ -25,6 +28,8 @@ bool Sa1111SacHostInput::ShouldRegister() {
 }
 
 void Sa1111SacHostInput::OnReady() {
+    switch_ = &emu_.Get<Sa1111AudioSwitch>();
+    codec_  = &emu_.Get<Sa1111L3Codec>();
     mic_.Start(emu_.Get<InstanceThreads>(), emu_.TryGet<AudioInputs>(), "Sa1111SacCapture", kMicFifoBytes);
 }
 
@@ -41,7 +46,14 @@ void Sa1111SacHostInput::Take(uint8_t* dst, uint32_t words) {
         return;
     }
     mic_.Request(rate_, kChannels, kBitsPerSample);
-    if (mic_.Take(dst, kWordBytes * words) != 0u) emu_.Get<AudioActivity>().MarkRx();
+    const bool heard  = mic_.Take(dst, kWordBytes * words) != 0u;
+    const bool mic_on = switch_->MicrophoneOn();
+    if (!mic_on) std::memset(dst, 0, kWordBytes * words);
+    samples_.resize(static_cast<size_t>(words) * kChannels);
+    for (size_t s = 0; s < samples_.size(); ++s) samples_[s] = static_cast<int16_t>(cerf::le::U16(dst, 2u * s));
+    const bool delivered = codec_->ApplyCapture(samples_.data(), words, format_);
+    for (size_t s = 0; s < samples_.size(); ++s) cerf::le::Put16(dst + 2u * s, static_cast<uint16_t>(samples_[s]));
+    if (heard && mic_on && delivered) emu_.Get<AudioActivity>().MarkRx();
 }
 
 void Sa1111SacHostInput::Clear() { mic_.Clear(); }

@@ -1,6 +1,7 @@
 #include "sa11xx_uart_base.h"
 
 #include <cerfcore/core/cerf_emulator.h>
+#include "sa11xx_ppc.h"
 #include "sa11xx_sp2_uart_receive_fifo.h"
 #include "sa11xx_sp2_uart_transmit_fifo.h"
 
@@ -17,6 +18,12 @@ public:
 
     uint32_t MmioBase() const override { return 0x80030000u; }
 
+    void OnReady() override {
+        Sa11xxUartBase::OnReady();
+        auto& ppc = emu_.Get<Sa11xxPpc>();
+        ppc.RegisterHscr2Listener([this, &ppc] { HoldReceivePinLow(ppc.Rxd2Inverted()); });
+    }
+
 protected:
     const char* ChannelName() const override { return "UART2"; }
     /* SA-1110 Table 11-6 (printed 11-9): Serial port 2 UART transmit DS 0110, receive DS 0111. */
@@ -30,7 +37,7 @@ protected:
     }
 };
 
-}  /* namespace */
+}
 
 REGISTER_SERVICE(Sa11xxSp2Uart);
 

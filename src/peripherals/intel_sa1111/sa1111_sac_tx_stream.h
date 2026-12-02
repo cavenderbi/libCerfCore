@@ -39,6 +39,9 @@ public:
     bool DoneCycle(uint32_t threshold, uint32_t words_left, uint64_t& cycle) const;
     bool NextRequestCycle(uint32_t threshold, uint32_t words_left, uint64_t& cycle) const;
     uint64_t LandedCycle() const;
+    uint64_t PlayedWords(uint64_t now) const { return Consumed(now); }
+    uint64_t NextWordIndex() const { return pushed_; }
+    uint64_t CycleOfWord(uint64_t index) const { return ConsumeCycle(index); }
     void Clear(uint64_t now);
     void ClearUnderrun(uint64_t now);
     bool PushWord(uint64_t now);

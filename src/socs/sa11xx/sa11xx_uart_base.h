@@ -55,6 +55,8 @@ protected:
     virtual Sa11xxDmaTransmitFifo& TransmitFifo() = 0;
     virtual Sa11xxDmaReceiveFifo&  ReceiveFifo() = 0;
 
+    void HoldReceivePinLow(bool low);
+
 private:
     mutable std::mutex state_mtx_;
 

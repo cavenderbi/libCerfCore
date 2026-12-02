@@ -1,6 +1,8 @@
 #include "../../socs/sa11xx/sa11xx_ssp_device.h"
 
+#include <cerfcore/core/byte_order.h>
 #include <cerfcore/core/cerf_emulator.h>
+#include <cerfcore/core/fatal.h>
 #include <cerfcore/core/log.h>
 #include <cerfcore/socs/guest_cpu_reset.h>
 #include "../../socs/sa11xx/sa11xx_ppc.h"
@@ -10,6 +12,7 @@
 #include "hp_jornada_700_battery.h"
 #include "hp_jornada_700_keyboard.h"
 #include "hp_jornada_700_led.h"
+#include "hp_jornada_700_status_led.h"
 #include "hp_jornada_700_touch.h"
 
 #include <cstdint>
@@ -56,18 +59,28 @@ public:
     void SaveState(StateWriter& w) override {
         w.Write<uint8_t>("mcu_contrast", contrast_);
         w.Write<uint8_t>("mcu_brightness", brightness_);
+        w.Write<uint8_t>("mcu_contrast_on", contrast_on_ ? 1u : 0u);
+        w.Write<uint8_t>("mcu_brightness_on", brightness_on_ ? 1u : 0u);
         w.Write<uint32_t>("mcu_param_bytes_left", param_bytes_left_);
         w.Write<uint8_t>("mcu_param", static_cast<uint8_t>(param_));
         w.Write<uint32_t>("mcu_response_count", static_cast<uint32_t>(response_.size()));
         for (uint8_t b : response_) w.Write<uint8_t>("mcu_response_byte", b);
         emu_.Get<HpJornada700Touch>().SaveState(w);
+        emu_.Get<HpJornada700Led>().SaveState(w);
+        emu_.Get<HpJornada700StatusLed>().SaveState(w);
     }
 
     void RestoreState(StateReader& r) override {
-        uint8_t  param = 0;
-        uint32_t count = 0;
+        uint8_t  param         = 0;
+        uint32_t count         = 0;
+        uint8_t  contrast_on   = 0;
+        uint8_t  brightness_on = 0;
         r.Read("mcu_contrast", contrast_);
         r.Read("mcu_brightness", brightness_);
+        r.Read("mcu_contrast_on", contrast_on);
+        r.Read("mcu_brightness_on", brightness_on);
+        contrast_on_   = contrast_on != 0u;
+        brightness_on_ = brightness_on != 0u;
         r.Read("mcu_param_bytes_left", param_bytes_left_);
         r.Read("mcu_param", param);
         r.Read("mcu_response_count", count);
@@ -79,6 +92,8 @@ public:
             response_.push_back(b);
         }
         emu_.Get<HpJornada700Touch>().RestoreState(r);
+        emu_.Get<HpJornada700Led>().RestoreState(r);
+        emu_.Get<HpJornada700StatusLed>().RestoreState(r);
     }
 
     void PostRestore() override {
@@ -112,9 +127,14 @@ private:
         param_            = Param::None;
         contrast_         = kPowerOnContrast;
         brightness_       = kPowerOnBrightness;
+        contrast_on_      = true;
+        brightness_on_    = true;
         std::vector<uint8_t> discarded;
         emu_.Get<HpJornada700Keyboard>().DrainScancodes(discarded);
         emu_.Get<HpJornada700Led>().SetState(HpJornada700Led::State::Off);
+        auto& status = emu_.Get<HpJornada700StatusLed>();
+        status.SetRed(false);
+        status.SetGreenFlashing(false);
         emu_.Get<HpJornada700Touch>().ResetSampleRate();
     }
 
@@ -125,11 +145,16 @@ private:
         /* The OAL sends the read-clock dummy as raw wire 0x11 (not bit-reversed
            like commands), so it arrives here as BitRev8(0x11)=0x88. */
         kTxDummyRaw     = 0x88,
+        kGetMcuVersion  = 0x80,
         kGetScanKeyCode = 0x90,
         kKbdInitParam   = 0x95,
         kGetTouchSamples= 0xA0,
+        kGetTouchRate   = 0xA1,
         /* jornada720 touch.dll sub_FB1750, spidrv.dll sub_FE146C. */
         kSetTouchRate   = 0xA2,
+        kGetCardEvents  = 0xB0,
+        kGetCardSlot    = 0xB2,
+        kCardDeactivate = 0xB8,
         kGetBatteryData = 0xC0,
         kGetContrast    = 0xD0,
         kSetContrast    = 0xD1,
@@ -145,7 +170,15 @@ private:
         kLedOn          = 0xE1,
         kLedBlink       = 0xE2,
         kLedOff         = 0xE3,
+        kStatusGreenFlash = 0xE5,
+        kStatusGreenOff = 0xE6,
+        kStatusRedOn    = 0xE7,
+        kStatusRedOff   = 0xE9,
     };
+
+    static constexpr uint16_t kMcuVersion       = 0x0000;
+    static constexpr uint8_t  kNoCardEvents     = 0x00;
+    static constexpr uint8_t  kCardSlotEmpty    = 0x00;
 
     /* battdrv.dll sub_ED1814 maps main-battery ADC to percent in 6 bands using
        the table @0xED1220 = {512,585,628,638,651,665}: <512 -> 0%, >=665 ->
@@ -173,8 +206,14 @@ private:
 
     void TakeParam(uint8_t byte) {
         switch (param_) {
-            case Param::Contrast:   contrast_ = byte; break;
-            case Param::Brightness: brightness_ = byte; break;
+            case Param::Contrast:
+                contrast_    = byte;
+                contrast_on_ = true;
+                break;
+            case Param::Brightness:
+                brightness_    = byte;
+                brightness_on_ = true;
+                break;
             case Param::TouchRate:  emu_.Get<HpJornada700Touch>().SelectSampleRate(byte); break;
             case Param::None:       break;
         }
@@ -226,6 +265,19 @@ private:
                                               (((kBackupAdc >> 8) & 3) << 2)));
                 break;
             }
+            case kGetMcuVersion: {
+                uint8_t version[2];
+                cerf::le::Put16(version, kMcuVersion);
+                response_.push_back(version[0]);
+                response_.push_back(version[1]);
+                break;
+            }
+            case kGetTouchRate:
+                response_.push_back(emu_.Get<HpJornada700Touch>().SampleRateArgument());
+                break;
+            case kGetCardEvents:  response_.push_back(kNoCardEvents);  break;
+            case kGetCardSlot:    response_.push_back(kCardSlotEmpty); break;
+            case kCardDeactivate: break;
             case kGetContrast:   response_.push_back(contrast_);   break;
             case kGetBrightness: response_.push_back(brightness_); break;
             case kSetContrast:
@@ -266,14 +318,18 @@ private:
             case kLedOff:
                 emu_.Get<HpJornada700Led>().SetState(HpJornada700Led::State::Off);
                 break;
-            case kContrastOff:
-            case kBrightnessOff:
+            case kStatusGreenFlash: emu_.Get<HpJornada700StatusLed>().SetGreenFlashing(true); break;
+            case kStatusGreenOff: emu_.Get<HpJornada700StatusLed>().SetGreenFlashing(false); break;
+            case kStatusRedOn:    emu_.Get<HpJornada700StatusLed>().SetRed(true);            break;
+            case kStatusRedOff:   emu_.Get<HpJornada700StatusLed>().SetRed(false);           break;
+            case kContrastOff:   contrast_on_ = false; break;
+            case kBrightnessOff: brightness_on_ = false; break;
             case kPwmOff:
-                break;                        /* PWM gating: no CERF effect. */
-            default:
-                LOG(Caution, "HpJornada700Mcu: unknown command 0x%02X - "
-                    "answering TxDummy\n", cmd);
+                contrast_on_   = false;
+                brightness_on_ = false;
                 break;
+            default:
+                emu_.Get<Fatal>().Die("HpJornada700Mcu: command 0x%02X", cmd);
         }
 #if CERF_DEV_MODE
         LOG(Periph, "[J720MCU] cmd 0x%02X (queued %zu response bytes, "
@@ -288,6 +344,8 @@ private:
     Param    param_            = Param::None;
     uint8_t  contrast_         = kPowerOnContrast;
     uint8_t  brightness_       = kPowerOnBrightness;
+    bool     contrast_on_      = true;
+    bool     brightness_on_    = true;
     Sa11xxPpc* ppc_            = nullptr;
     bool       lfclk_low_      = false;
 };

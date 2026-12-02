@@ -13,8 +13,7 @@ class Sa11xxLcd;
 
 /* SA-1110 Dev Man §11.13: PPC peripheral-pin control, 22 pins. Register block:
    PPDR (+0x0) pin direction (0=input/1=output, reset 0=all input), PPSR (+0x4)
-   pin state, PPAR/PSDR/PPFR (+0x8..+0x10); MCCR1 (+0x30, MCP) shares the block,
-   +0x28 a reserved HPIrDA poke. */
+   pin state, PPAR/PSDR/PPFR (+0x8..+0x10); MCCR1 (+0x30, MCP) shares the block. */
 class Sa11xxPpc : public Peripheral {
 public:
     using Peripheral::Peripheral;
@@ -48,10 +47,16 @@ public:
     void     RegisterPparListener(std::function<void()> fn);
 
     uint32_t LcdPinsDrivenLow() const;
+    uint32_t LcdPinsDrivenHigh() const;
     void     RegisterOutputListener(std::function<void()> fn);
 
+    bool Rxd2Inverted() const { return (hscr2_ & kHscr2Rxp) == 0u; }
+    void RegisterHscr2Listener(std::function<void()> fn);
+
 private:
+    uint32_t LcdPinsDrivenTo(uint32_t level_mask) const;
     void WriteMccr1(uint32_t value);
+    void WriteHscr2(uint32_t value);
     void NotifyIfPpar(uint32_t index);
     void NotifyIfOutputs(uint32_t index);
     void NotifyOutputs();
@@ -59,11 +64,16 @@ private:
     CallbackList<> mccr1_listeners_;
     CallbackList<> ppar_listeners_;
     CallbackList<> output_listeners_;
+    CallbackList<> hscr2_listeners_;
     Sa11xxLcd* lcd_ = nullptr;
     static constexpr uint32_t kLcdPinMask       = 0x00000FFFu;
     static constexpr uint32_t kPpdrIndex        = 0u;
     static constexpr uint32_t kPparIndex        = 2u;
-    static constexpr uint32_t kReservedIrdaPoke = 0x28u;  /* HPIrDA sub_EE4B88. */
+    static constexpr uint32_t kHscr2Offset      = 0x28u;
+    static constexpr uint32_t kHscr2Txp         = 1u << 18;
+    static constexpr uint32_t kHscr2Rxp         = 1u << 19;
+    static constexpr uint32_t kHscr2Defined     = kHscr2Txp | kHscr2Rxp;
+    static constexpr uint32_t kRxd2Pin          = 1u << 15;
     static constexpr uint32_t kMccr1Offset      = 0x30u;  /* SA-1110 Dev Man: MCCR1 R/W. */
     static constexpr uint32_t kPpsrIndex        = 1u;     /* PPSR = +0x4. */
     static constexpr uint32_t kPinMask          = 0x003FFFFFu;  /* bits 21:0 (22 pins). */
@@ -78,10 +88,12 @@ private:
     uint32_t regs_[5]      = {};
     uint32_t input_state_  = 0;   /* board-driven external input-pin levels. */
     uint32_t mccr1_        = 0;
+    uint32_t hscr2_        = kHscr2Defined;
 
     uint32_t ReadPpsrLocked() const {
-        const uint32_t ppdr = regs_[0];
-        return ((regs_[kPpsrIndex] & ppdr) | (input_state_ & ~ppdr)) & kPinMask;
+        const uint32_t ppdr  = regs_[0];
+        const uint32_t input = input_state_ ^ (Rxd2Inverted() ? kRxd2Pin : 0u);
+        return ((regs_[kPpsrIndex] & ppdr) | (input & ~ppdr)) & kPinMask;
     }
 
     static bool OffsetToIndex(uint32_t off, uint32_t* index_out) {

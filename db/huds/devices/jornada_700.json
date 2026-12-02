@@ -2,6 +2,14 @@
   "name": "HP Jornada 700",
   "board_family_ids": ["hp_jornada_700"],
   "panels": [
+    {
+      "side": "left",
+      "align": "center",
+      "width": 0.25,
+      "height": 0.75,
+      "content": "jornada_720_audio",
+      "indicators": [{ "lamp": { "object": ["status_led"] }, "x": 0.13, "y": 0.08, "size": 0.15 }]
+    },
     { "side": "right", "align": "center", "width": 0.25, "height": 1.0, "content": "jornada_bezel" },
     {
       "side": "bottom",

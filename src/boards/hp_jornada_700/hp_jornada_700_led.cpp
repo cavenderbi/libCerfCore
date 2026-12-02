@@ -5,6 +5,7 @@
 #include <cerfcore/host/machine_object_tree.h>
 #include <cerfcore/state/emulation_freeze.h>
 #include <cerfcore/state/hibernation.h>
+#include <cerfcore/state/state_stream.h>
 #include "../../socs/sa11xx/sa11xx_gpio.h"
 #include <cerfcore/boards/board_context.h>
 #include "hp_jornada_700_family_id.h"
@@ -46,6 +47,16 @@ uint8_t HpJornada700Led::StatusByte() const {
         case State::Blink: return 0x03;
         default:           return 0x00;
     }
+}
+
+void HpJornada700Led::SaveState(StateWriter& w) const {
+    w.Write<uint8_t>("notification_led_state", static_cast<uint8_t>(CurrentState()));
+}
+
+void HpJornada700Led::RestoreState(StateReader& r) {
+    uint8_t s = 0;
+    r.Read("notification_led_state", s);
+    SetState(static_cast<State>(s));
 }
 
 HpJornada700Led::State HpJornada700Led::CurrentState() const {

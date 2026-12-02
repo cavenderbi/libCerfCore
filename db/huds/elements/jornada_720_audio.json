@@ -1,0 +1,7 @@
+{
+  "column": [
+    { "button": { "keys": ["VK_VOLUME_UP"], "icon": "volume_up" } },
+    { "button": { "keys": ["VK_VOLUME_DOWN"], "icon": "volume_down" } },
+    { "button": { "keys": ["VK_MEDIA_PLAY_PAUSE"], "icon": "play_pause" } }
+  ]
+}

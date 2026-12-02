@@ -7,6 +7,9 @@
 
 namespace cerfcore {
 
+class StateReader;
+class StateWriter;
+
 class HpJornada700Led : public Service, public MachineLamp {
 public:
     using Service::Service;
@@ -18,6 +21,9 @@ public:
 
     void    SetState(State s);
     uint8_t StatusByte() const;
+
+    void SaveState(StateWriter& w) const;
+    void RestoreState(StateReader& r);
 
     std::string ObjectId() const override { return "notification_led"; }
     static constexpr char kObjectName[] = "Notification LED";

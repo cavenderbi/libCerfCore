@@ -33,8 +33,10 @@ void Sa11xxPpc::OnReady() {
             regs_[0] = 0u;
             regs_[2] = 0u;
             mccr1_   = 0u;
+            hscr2_   = kHscr2Defined;
         }
         NotifyOutputs();
+        hscr2_listeners_.Call();
     });
     lcd_ = &emu_.Get<Sa11xxLcd>();
     lcd_->RegisterEnableListener([this] { NotifyOutputs(); });
@@ -60,11 +62,15 @@ void Sa11xxPpc::NotifyIfPpar(uint32_t index) {
 }
 
 /* SA-1110 Dev Man § 11.13.4 (printed 11-170), PPSR bits 11..0 (printed 11-171). */
-uint32_t Sa11xxPpc::LcdPinsDrivenLow() const {
+uint32_t Sa11xxPpc::LcdPinsDrivenTo(uint32_t level_mask) const {
     if (lcd_->IsEnabled()) return 0u;
     std::lock_guard<std::mutex> lk(mtx_);
-    return regs_[kPpdrIndex] & ~regs_[kPpsrIndex] & kLcdPinMask;
+    return regs_[kPpdrIndex] & ~(regs_[kPpsrIndex] ^ level_mask) & kLcdPinMask;
 }
+
+uint32_t Sa11xxPpc::LcdPinsDrivenLow() const { return LcdPinsDrivenTo(0u); }
+
+uint32_t Sa11xxPpc::LcdPinsDrivenHigh() const { return LcdPinsDrivenTo(kLcdPinMask); }
 
 void Sa11xxPpc::RegisterOutputListener(std::function<void()> fn) {
     output_listeners_.Add(std::move(fn));
@@ -83,6 +89,18 @@ void Sa11xxPpc::WriteMccr1(uint32_t value) {
     mccr1_ = value;
     if (value == old) return;
     mccr1_listeners_.Call();
+}
+
+void Sa11xxPpc::RegisterHscr2Listener(std::function<void()> fn) {
+    hscr2_listeners_.Add(std::move(fn));
+}
+
+void Sa11xxPpc::WriteHscr2(uint32_t value) {
+    const uint32_t old = hscr2_;
+    hscr2_ = value & kHscr2Defined;
+    LOG(Periph, "[Sa11xxPpc] HSCR2 = 0x%08X (TXP %u, RXP %u)\n", hscr2_, (hscr2_ & kHscr2Txp) != 0u ? 1u : 0u,
+        (hscr2_ & kHscr2Rxp) != 0u ? 1u : 0u);
+    if (hscr2_ != old) hscr2_listeners_.Call();
 }
 
 void Sa11xxPpc::DriveInputPin(uint32_t pin, bool level) {
@@ -105,10 +123,8 @@ uint8_t Sa11xxPpc::ReadByte(uint32_t addr) {
     }
     if (base == kMccr1Offset)
         return static_cast<uint8_t>((mccr1_ >> shift) & 0xFFu);
-    if (base == kReservedIrdaPoke) {
-        LOG(Periph, "[Sa11xxPpc] reserved read +0x%02X -> 0\n", off);
-        return 0;
-    }
+    if (base == kHscr2Offset)
+        return static_cast<uint8_t>((hscr2_ >> shift) & 0xFFu);
     HaltUnsupportedAccess("ReadByte", addr, 0);
 }
 
@@ -120,10 +136,7 @@ uint32_t Sa11xxPpc::ReadWord(uint32_t addr) {
         return (index == kPpsrIndex) ? ReadPpsrLocked() : regs_[index];
     }
     if (off == kMccr1Offset) return mccr1_;
-    if (off == kReservedIrdaPoke) {
-        LOG(Periph, "[Sa11xxPpc] reserved read +0x%02X -> 0\n", off);
-        return 0;
-    }
+    if (off == kHscr2Offset) return hscr2_;
     HaltUnsupportedAccess("ReadWord", addr, 0);
 }
 
@@ -147,8 +160,9 @@ void Sa11xxPpc::WriteByte(uint32_t addr, uint8_t value) {
         WriteMccr1(cleared | (static_cast<uint32_t>(value) << shift));
         return;
     }
-    if (base == kReservedIrdaPoke) {
-        LOG(Periph, "[Sa11xxPpc] reserved write +0x%02X (ignored)\n", base);
+    if (base == kHscr2Offset) {
+        const uint32_t cleared = hscr2_ & ~(0xFFu << shift);
+        WriteHscr2(cleared | (static_cast<uint32_t>(value) << shift));
         return;
     }
     HaltUnsupportedAccess("WriteByte", addr, value);
@@ -167,10 +181,7 @@ void Sa11xxPpc::WriteWord(uint32_t addr, uint32_t value) {
         return;
     }
     if (off == kMccr1Offset) { WriteMccr1(value); return; }
-    if (off == kReservedIrdaPoke) {
-        LOG(Periph, "[Sa11xxPpc] reserved write +0x%02X = 0x%08X (ignored)\n", off, value);
-        return;
-    }
+    if (off == kHscr2Offset) { WriteHscr2(value); return; }
     HaltUnsupportedAccess("WriteWord", addr, value);
 }
 
@@ -179,6 +190,7 @@ void Sa11xxPpc::SaveState(StateWriter& w) {
     w.WriteBytes("regs", regs_, sizeof(regs_));
     w.Write("input_state", input_state_);
     w.Write("mccr1", mccr1_);
+    w.Write("hscr2", hscr2_);
 }
 
 void Sa11xxPpc::RestoreState(StateReader& r) {
@@ -186,6 +198,7 @@ void Sa11xxPpc::RestoreState(StateReader& r) {
     r.ReadBytes("regs", regs_, sizeof(regs_));
     r.Read("input_state", input_state_);
     r.Read("mccr1", mccr1_);
+    r.Read("hscr2", hscr2_);
 }
 
 REGISTER_SERVICE(Sa11xxPpc);

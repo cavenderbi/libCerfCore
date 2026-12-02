@@ -6,6 +6,7 @@
 #include "../../core/board_parts.h"
 #include "intel_sa1111_part_id.h"
 #include "sa1111_intc.h"
+#include "sa1111_l3_codec.h"
 #include "sa1111_sac_dma.h"
 #include "sa1111_sac_frame_clock.h"
 #include "sa1111_sac_host_input.h"
@@ -27,6 +28,7 @@ namespace {
 
 constexpr uint32_t kSacr0Enb = 1u << 0;
 constexpr uint32_t kSacr0Rst = 1u << 3;
+constexpr uint32_t kSacr1Amsl  = 1u << 0;
 constexpr uint32_t kSacr1Drec  = 1u << 3;
 constexpr uint32_t kSacr1Drpl  = 1u << 4;
 /* SA-1111 Developer's Manual Table 7-8 (printed 7-11): bit 5 ENLBF. */
@@ -69,6 +71,7 @@ void Sa1111Sac::OnUnitReady() {
     host_    = &emu_.Get<Sa1111SacHostOutput>();
     host_in_ = &emu_.Get<Sa1111SacHostInput>();
     l3_      = &emu_.Get<Sa1111SacL3>();
+    codec_   = &emu_.Get<Sa1111L3Codec>();
     dma_    = &emu_.Get<Sa1111SacDma>();
     rx_dma_ = &emu_.Get<Sa1111SacRxDma>();
     dma_->SetFifoControlReader([this] {
@@ -173,6 +176,7 @@ void Sa1111Sac::ResetRegisters(uint64_t now) {
     rx_->Clear(frames_->Position(now));
     l3_->Reset();
     sacr1_ = sacr2_ = accar_ = accdr_ = saitr_ = 0u;
+    PublishSerialFormat();
 }
 
 void Sa1111Sac::OnChipReset(bool held) {
@@ -201,7 +205,14 @@ void Sa1111Sac::WriteSacr0(uint32_t value) {
 
 void Sa1111Sac::WriteSacr1(uint32_t value) {
     sacr1_ = value & kSacr1Defined;
+    PublishSerialFormat();
     UpdateSerializer(clock_->Cycles());
+}
+
+void Sa1111Sac::PublishSerialFormat() {
+    const auto format = (sacr1_ & kSacr1Amsl) != 0u ? Sa1111SerialFormat::MsbJustified : Sa1111SerialFormat::I2s;
+    host_->SetSerialFormat(format);
+    host_in_->SetSerialFormat(format);
 }
 
 /* §7.4.22 (printed 7-21): SADR "One register is for WRITES, and transfers data to the Transmit
@@ -212,7 +223,7 @@ void Sa1111Sac::WriteSadr(uint64_t now, uint32_t value) {
         uint8_t frame[4];
         cerf::le::Put32(frame, value);
         host_->Begin();
-        host_->Queue(frame, sizeof(frame));
+        host_->Queue(now, stream_->NextWordIndex() - 1u, frame, sizeof(frame));
     }
     dma_->Evaluate(now);
 }
@@ -257,8 +268,10 @@ void Sa1111Sac::UpdateSerializer(uint64_t now) {
         }
     }
     if (play != stream_->Running()) {
+        host_->CatchUp(now);
         if (play) stream_->Run(now);
         else      stream_->Hold(now);
+        host_->CatchUp(now);
     }
     EvaluateDma(now);
 }
@@ -334,6 +347,7 @@ void Sa1111Sac::ApplyFrameRate(uint64_t now) {
     auto& sysc = emu_.Get<Sa1111SystemController>();
     EvaluateDma(now);
     GuestCycleClock::Rate fs;
+    const bool was_on = clock_on_;
     clock_on_ = sysc.AudioFrameRate(fs);
     if (clock_on_) {
         RescaleFrames(now, fs);
@@ -342,6 +356,7 @@ void Sa1111Sac::ApplyFrameRate(uint64_t now) {
         UpdateSerializer(now);
         stream_->StopClock(now);
     }
+    if (clock_on_ != was_on) codec_->SystemClockChanged(clock_on_);
     l3_->OnClockChange(sysc.L3ClockRunning());
     EvaluateDma(now);
 }
@@ -383,6 +398,7 @@ void Sa1111Sac::PostRestore() {
     clock_on_ = sysc.AudioFrameRate(fs);
     if (clock_on_) RescaleFrames(now, fs);
     else           stream_->StopClock(now);
+    PublishSerialFormat();
     l3_->OnClockChange(sysc.L3ClockRunning());
     lines_->Baseline(now, LineInputs());
     dma_->PostRestore();

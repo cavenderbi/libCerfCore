@@ -36,6 +36,7 @@ public:
     void     PushNow(uint32_t port, const uint8_t* data, size_t n);
     void     Loop(uint32_t port, uint8_t byte);
     bool     LoopBreak(uint32_t port, bool low);
+    void     HoldPinLow(uint32_t port, bool low);
     void     WriteControl(uint32_t port, uint64_t now, const Control& c);
     void     Settle(uint32_t port, uint64_t now);
     void     ClockChanged(uint32_t port, uint64_t now);
@@ -97,6 +98,7 @@ private:
         bool                    reb        = false;
         bool                    break_lock = false;
         bool                    replan     = false;
+        bool                    pin_low    = false;
     };
 
     static bool Rfs(uint32_t utcr3, const Sa11xxDmaReceiveFifo& fifo);

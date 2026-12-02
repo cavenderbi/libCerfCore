@@ -6,6 +6,9 @@
 
 namespace cerfcore {
 
+class GuestCycleClock;
+class Sa1111L3Codec;
+class Sa1111SacHostOutput;
 class StateReader;
 class StateWriter;
 
@@ -14,6 +17,7 @@ public:
     using Service::Service;
 
     bool ShouldRegister() override;
+    void OnReady() override;
 
     uint32_t Address() const { return car_; }
     void     WriteAddress(uint32_t value);
@@ -33,7 +37,12 @@ public:
 private:
     void Settle();
 
+    Sa1111L3Codec*       codec_ = nullptr;
+    Sa1111SacHostOutput* host_  = nullptr;
+    GuestCycleClock*     clock_ = nullptr;
     uint32_t car_       = 0;
+    uint8_t  tx_        = 0;
+    bool     on_pins_   = false;
     bool     data_      = false;
     bool     sent_      = false;
     bool     read_      = false;

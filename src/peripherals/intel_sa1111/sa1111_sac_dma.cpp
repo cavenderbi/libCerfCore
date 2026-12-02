@@ -63,6 +63,7 @@ bool Sa1111SacDma::PlannedEnd(uint64_t& cycle) const {
 /* SA-1111 Developer's Manual Table 7-30 (printed 7-21): DTL 15:0 left, DTH 31:16 right. */
 void Sa1111SacDma::OnBlockStart(uint64_t at, bool buffer_b) {
     const uint32_t bytes = ctl_.Bytes(buffer_b);
+    stream_->StartBlock(at);
     host_->Begin();
     if (bytes != 0u) {
         auto&                mem  = emu_.Get<EmulatedMemory>();
@@ -71,9 +72,8 @@ void Sa1111SacDma::OnBlockStart(uint64_t at, bool buffer_b) {
         for (uint32_t i = mem.TryCopyOut(addr, block.data(), bytes); i < bytes; ++i) {
             block[i] = mem.ReadByte(addr + i);
         }
-        host_->Queue(block.data(), bytes);
+        host_->Queue(at, stream_->NextWordIndex(), block.data(), bytes);
     }
-    stream_->StartBlock(at);
 }
 
 void Sa1111SacDma::OnBlockDone() {

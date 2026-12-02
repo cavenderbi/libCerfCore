@@ -22,8 +22,9 @@ public:
     void PressRawAdc(uint16_t adc_x, uint16_t adc_y);
     void ReleaseRawAdc();
 
-    void SelectSampleRate(uint8_t mcu_argument);
-    void ResetSampleRate();
+    void    SelectSampleRate(uint8_t mcu_argument);
+    void    ResetSampleRate();
+    uint8_t SampleRateArgument() const { return rate_argument_; }
 
     void SaveState(StateWriter& w) const;
     void RestoreState(StateReader& r);
@@ -41,7 +42,11 @@ private:
     void     PulsePenLine();
     void     SampleContact();
 
-    bool     high_rate_  = false;
+    static constexpr uint8_t kLowRateArgument  = 8u;
+    static constexpr uint8_t kHighRateArgument = 3u;
+
+    bool     high_rate_     = false;
+    uint8_t  rate_argument_ = kLowRateArgument;
     bool           pen_down_  = false;
     PenZoneContact contact_;
     uint16_t       adc_x_     = 0;

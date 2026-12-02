@@ -12,6 +12,7 @@ class Sa1111SacDma;
 class Sa1111SacFrameClock;
 class Sa1111SacHostInput;
 class Sa1111SacHostOutput;
+class Sa1111L3Codec;
 class Sa1111SacL3;
 class Sa1111SacRxDma;
 class Sa1111SacRxFifo;
@@ -43,6 +44,7 @@ private:
     bool     RstActive() const;
     void     WriteSacr0(uint32_t value);
     void     WriteSacr1(uint32_t value);
+    void     PublishSerialFormat();
     void     WriteSadr(uint64_t now, uint32_t value);
     uint32_t ReadSadr(uint64_t now);
     void     UpdateSerializer(uint64_t now);
@@ -71,6 +73,7 @@ private:
     Sa1111SacHostOutput*    host_    = nullptr;
     Sa1111SacHostInput*     host_in_ = nullptr;
     Sa1111SacL3*            l3_      = nullptr;
+    Sa1111L3Codec*          codec_   = nullptr;
 
     /* SA-1111 Developer's Manual Table 7-7 note: "The power-up/reset default value of this
        register is 7700h." */

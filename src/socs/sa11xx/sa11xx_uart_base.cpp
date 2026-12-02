@@ -52,6 +52,8 @@ void Sa11xxUartBase::OnReady() {
 /* §11.11.3.5 (printed 11-113): "When SCE=1, a clock is input from a GPIO pin and is used to
    synchronously drive both the transmit and receive logic"; "Serial port 2 does not support the
    sample clock function". */
+void Sa11xxUartBase::HoldReceivePinLow(bool low) { rx_->HoldPinLow(rx_port_, low); }
+
 bool Sa11xxUartBase::BitClock(const Control& ctl, GuestCycleClock::Rate& rate) const {
     const int pin = SampleClockPin();
     if ((ctl.utcr0 & kUtcr0Sce) == 0u || pin < 0) {

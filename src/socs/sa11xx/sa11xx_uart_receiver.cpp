@@ -215,6 +215,13 @@ bool Sa11xxUartReceiver::LoopBreak(uint32_t port, bool low) {
     return taken;
 }
 
+void Sa11xxUartReceiver::HoldPinLow(uint32_t port, bool low) {
+    Channel& c = *ch_[port];
+    if (c.pin_low == low) return;
+    c.pin_low = low;
+    LoopBreak(port, low);
+}
+
 void Sa11xxUartReceiver::Push(uint32_t port, const uint8_t* data, size_t n) {
     if (line_->Push(ch_[port]->line, data, n)) requests_->Request();
 }
@@ -247,6 +254,7 @@ void Sa11xxUartReceiver::WriteControl(uint32_t port, uint64_t now, const Control
         if (c.fifo->Supplied()) c.replan = true;
     }
     if (line_->Retime(c.line, old, ctl, now)) c.replan = true;
+    if (!was && (ctl.utcr3 & kUtcr3Rxe) != 0u && c.pin_low) line_->Break(c.line, true, c.ctl, now);
     Arm(c, now);
 }
 
@@ -357,6 +365,7 @@ void Sa11xxUartReceiver::Save(uint32_t port, StateWriter& w) {
     w.Write<uint8_t>("rx_rbb", c.rbb ? 1u : 0u);
     w.Write<uint8_t>("rx_reb", c.reb ? 1u : 0u);
     w.Write<uint8_t>("rx_break_lock", c.break_lock ? 1u : 0u);
+    w.Write<uint8_t>("rx_pin_low", c.pin_low ? 1u : 0u);
     c.fifo->Save(w);
 }
 
@@ -372,11 +381,14 @@ void Sa11xxUartReceiver::Restore(uint32_t port, StateReader& r) {
     r.Read("rx_rbb", rbb);
     r.Read("rx_reb", reb);
     r.Read("rx_break_lock", lock);
+    uint8_t pin_low = 0u;
+    r.Read("rx_pin_low", pin_low);
     c.fifo->Restore(r);
     c.rid        = rid != 0u;
     c.rbb        = rbb != 0u;
     c.reb        = reb != 0u;
     c.break_lock = lock != 0u;
+    c.pin_low    = pin_low != 0u;
 }
 
 REGISTER_SERVICE(Sa11xxUartReceiver);

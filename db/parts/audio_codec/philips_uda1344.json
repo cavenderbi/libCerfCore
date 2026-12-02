@@ -1,0 +1,1 @@
+{ "name": "Philips UDA1344", "supported": true, "connections": [{ "board_family_ids": ["hp_jornada_700"] }] }

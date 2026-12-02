@@ -22,8 +22,6 @@ constexpr uint16_t kAdcYMin = 120, kAdcYMax = 900;
    (TouchPanelSetMode). */
 constexpr GuestCycleClock::Rate kLowRate{100u, 1u};
 constexpr GuestCycleClock::Rate kHighRate{200u, 1u};
-constexpr uint8_t               kLowRateArgument  = 8u;
-constexpr uint8_t               kHighRateArgument = 3u;
 
 constexpr GuestClockTouchInput::PanelRange kPanel{kAdcXMin, kAdcXMax, kAdcYMin, kAdcYMax};
 
@@ -104,9 +102,13 @@ void HpJornada700Touch::SetHighRate(bool high) {
     SetSampleRate(PulseRate());
 }
 
-void HpJornada700Touch::ResetSampleRate() { SetHighRate(false); }
+void HpJornada700Touch::ResetSampleRate() {
+    rate_argument_ = kLowRateArgument;
+    SetHighRate(false);
+}
 
 void HpJornada700Touch::SelectSampleRate(uint8_t mcu_argument) {
+    rate_argument_ = mcu_argument;
     if (mcu_argument == kHighRateArgument) {
         SetHighRate(true);
     } else if (mcu_argument == kLowRateArgument) {
@@ -119,6 +121,7 @@ void HpJornada700Touch::SelectSampleRate(uint8_t mcu_argument) {
 
 void HpJornada700Touch::SaveState(StateWriter& w) const {
     w.Write<uint8_t>("touch_high_rate", high_rate_ ? 1u : 0u);
+    w.Write<uint8_t>("touch_rate_argument", rate_argument_);
     w.Write<uint8_t>("touch_pen_down", pen_down_ ? 1u : 0u);
     w.Write<uint16_t>("touch_adc_x", adc_x_);
     w.Write<uint16_t>("touch_adc_y", adc_y_);
@@ -128,6 +131,7 @@ void HpJornada700Touch::RestoreState(StateReader& r) {
     uint8_t high = 0;
     uint8_t down = 0;
     r.Read("touch_high_rate", high);
+    r.Read("touch_rate_argument", rate_argument_);
     r.Read("touch_pen_down", down);
     r.Read("touch_adc_x", adc_x_);
     r.Read("touch_adc_y", adc_y_);

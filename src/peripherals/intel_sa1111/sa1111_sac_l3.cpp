@@ -4,6 +4,9 @@
 #include <cerfcore/core/log.h>
 #include "../../core/board_parts.h"
 #include "intel_sa1111_part_id.h"
+#include "sa1111_l3_codec.h"
+#include "sa1111_sac_host_output.h"
+#include "../../execution/guest_cycle_clock.h"
 #include <cerfcore/state/state_stream.h>
 
 namespace cerfcore {
@@ -32,6 +35,12 @@ bool Sa1111SacL3::ShouldRegister() {
     return emu_.Get<BoardParts>().Has(PartId::IntelSa1111);
 }
 
+void Sa1111SacL3::OnReady() {
+    codec_ = &emu_.Get<Sa1111L3Codec>();
+    host_  = &emu_.Get<Sa1111SacHostOutput>();
+    clock_ = &emu_.Get<GuestCycleClock>();
+}
+
 /* Table 7-10 (printed 7-13): L3WD "1 - L3 Control Bus Data Write Data is Done", L3RD "1 - L3
    Control Bus Data Read Data is Done". */
 void Sa1111SacL3::Settle() {
@@ -39,6 +48,10 @@ void Sa1111SacL3::Settle() {
     if (data_) {
         data_ = false;
         sent_ = true;
+        if (on_pins_) {
+            host_->CatchUp(clock_->Cycles());
+            codec_->L3Transfer(static_cast<uint8_t>(car_), tx_);
+        }
     }
     if (read_) {
         read_     = false;
@@ -65,6 +78,8 @@ void Sa1111SacL3::WriteData(uint32_t value, uint32_t sacr1) {
         LOG(Periph, "[Sa1111Sac] L3 data byte 0x%02X (%s byte) with SACR1 L3EN clear, not on "
             "the L3 pins\n", value & 0xFFu, byte);
     }
+    tx_        = static_cast<uint8_t>(value & 0xFFu);
+    on_pins_   = (sacr1 & kSacr1L3En) != 0u;
     data_      = true;
     Settle();
 }
@@ -87,6 +102,8 @@ void Sa1111SacL3::OnClockChange(bool running) {
 /* §2.3 (printed 2-4): "When nRESET is asserted, all on-chip activity halts". */
 void Sa1111SacL3::Reset() {
     car_       = 0u;
+    tx_        = 0u;
+    on_pins_   = false;
     data_      = false;
     sent_      = false;
     read_      = false;
@@ -101,6 +118,9 @@ void Sa1111SacL3::Save(StateWriter& w) {
     w.Write<uint8_t>("l3_read", read_ ? 1u : 0u);
     w.Write<uint8_t>("l3rd", received_ ? 1u : 0u);
     w.Write<uint8_t>("l3_rx", rx_);
+    w.Write<uint8_t>("l3_tx", tx_);
+    w.Write<uint8_t>("l3_on_pins", on_pins_ ? 1u : 0u);
+    codec_->SaveState(w);
 }
 
 void Sa1111SacL3::Restore(StateReader& r) {
@@ -111,6 +131,11 @@ void Sa1111SacL3::Restore(StateReader& r) {
     r.Read("l3_read", read);
     r.Read("l3rd", received);
     r.Read("l3_rx", rx_);
+    uint8_t on_pins = 0u;
+    r.Read("l3_tx", tx_);
+    r.Read("l3_on_pins", on_pins);
+    codec_->RestoreState(r);
+    on_pins_   = on_pins != 0u;
     data_      = data != 0u;
     sent_      = sent != 0u;
     read_      = read != 0u;
