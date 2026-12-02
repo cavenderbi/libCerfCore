@@ -3,7 +3,7 @@
   "soc_id": "msm8255",
   "device_year": 2011,
   "notes": [
-    "NOT SUPPORTED! Lumia 800 only boots to its shell - every other feature crashes the emulator. Don't write bug reports please."
+    "Slow emulation - be patient"
   ],
   "ga_color_depth": 24,
   "rom_placing_mode": "lumia800_emmc",
