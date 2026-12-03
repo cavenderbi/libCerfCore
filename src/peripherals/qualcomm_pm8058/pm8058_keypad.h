@@ -2,9 +2,11 @@
 
 #include <cerfcore/core/service.h>
 #include "../key_matrix_cells.h"
+#include "pm8058_gpio.h"
 
 #include <cstdint>
 #include <mutex>
+#include <optional>
 
 namespace cerfcore {
 
@@ -43,16 +45,27 @@ private:
     uint32_t DriveLines() const;
     uint32_t SenseLines() const;
 
+    static constexpr uint32_t kMaxSense = 8u;
+
     uint8_t ReadDataPort(uint8_t (&set)[kMaxDrive], uint32_t& index, bool delivers_events);
     void    CaptureScan();
+    bool    ScanChanged() const;
     void    PublishIrq();
     void    Reset();
     void    ReleaseHeldKeys();
+    void    ReadPins();
+    void    PublishSenseLevels();
+    std::optional<bool> SenseLevel(uint32_t sense, uint16_t to_low, uint16_t to_high,
+                                   uint16_t to_unknown) const;
 
     mutable std::mutex mtx_;
 
     uint8_t  ctrl_ = 0;
     uint8_t  scan_ = 0;
+
+    Pm8058Gpio::PinDrive drive_pins_[kMaxDrive]     = {};
+    Pm8058Gpio::PinInput sense_pins_[kMaxSense]     = {};
+    bool                 sense_inverted_[kMaxSense] = {};
 
     KeyMatrixCells<kMaxDrive> pressed_;
     uint8_t  latched_new_[kMaxDrive] = {};

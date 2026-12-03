@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <mutex>
+#include <optional>
 
 namespace cerfcore {
 
@@ -35,6 +36,7 @@ public:
     void WriteConfig(uint8_t value);
 
     void SetSourceLevel(uint32_t irq, bool high);
+    void PublishSourceLevel(uint32_t irq, std::optional<bool> high);
     void GuardLineShape(uint32_t irq);
     void GuardUnmodeledSource(uint32_t irq);
     void RepublishOutput();
@@ -47,6 +49,9 @@ private:
     uint8_t ReadMasterLocked(uint32_t master) const;
     bool    OutputAssertedLocked() const;
     bool GuardAdmits(uint32_t block, uint32_t bit, uint8_t cfg) const;
+    bool LevelAdmits(uint32_t block, uint32_t bit, uint8_t cfg) const;
+    void CheckSource(uint32_t irq) const;
+    void SetSourceLevelLocked(uint32_t irq, bool high);
     void MarkGuarded(uint8_t (&set)[kBlocks], uint32_t irq);
     void Republish();
     void Reset();
@@ -60,6 +65,7 @@ private:
     uint8_t config_shadow_               = 0;
     uint8_t shape_guard_[kBlocks]        = {};
     uint8_t unmodeled_[kBlocks]          = {};
+    uint8_t levelless_[kBlocks]          = {};
 };
 
 }

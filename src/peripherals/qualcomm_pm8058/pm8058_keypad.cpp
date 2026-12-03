@@ -44,6 +44,8 @@ constexpr uint32_t kSenseIrq = 74u;
    down = !(new[drv] & (1 << sns)), so an unpressed matrix reads all ones. */
 constexpr uint8_t kNoKeysPressed = 0xFFu;
 
+constexpr uint32_t kFirstDriveGpio = 8u;
+
 uint8_t GrayEncode(uint32_t value) {
     return (uint8_t)(value ^ (value >> 1));
 }
@@ -56,9 +58,61 @@ bool Pm8058Keypad::ShouldRegister() {
 
 void Pm8058Keypad::OnReady() {
     Reset();
-    emu_.Get<GuestCpuReset>().RegisterResetListener(
-        [this](ResetLineKind) { Reset(); });
-    emu_.Get<Hibernation>().RegisterPostRestoreListener([this] { ReleaseHeldKeys(); });
+    ReadPins();
+    auto& reset = emu_.Get<GuestCpuReset>();
+    reset.RegisterResetListener([this](ResetLineKind) { Reset(); });
+    reset.RegisterResetReleaseListener([this] { ReadPins(); });
+    emu_.Get<Pm8058Gpio>().AddConfigListener([this] { ReadPins(); });
+    emu_.Get<Hibernation>().RegisterPostRestoreListener([this] {
+        ReleaseHeldKeys();
+        ReadPins();
+    });
+}
+
+void Pm8058Keypad::ReadPins() {
+    std::lock_guard<std::mutex> lk(mtx_);
+    const auto& gpio = emu_.Get<Pm8058Gpio>();
+    for (uint32_t d = 0; d < kMaxDrive; ++d) drive_pins_[d] = gpio.Drive(kFirstDriveGpio + d);
+    for (uint32_t s = 0; s < kMaxSense; ++s) {
+        sense_pins_[s]     = gpio.Input(s);
+        sense_inverted_[s] = gpio.Inverted(s);
+    }
+    PublishSenseLevels();
+}
+
+void Pm8058Keypad::PublishSenseLevels() {
+    uint32_t low = 0, high = 0, unknown = 0;
+    for (uint32_t d = 0; d < kMaxDrive; ++d) {
+        if (drive_pins_[d] == Pm8058Gpio::PinDrive::kLow) low |= 1u << d;
+        if (drive_pins_[d] == Pm8058Gpio::PinDrive::kHigh) high |= 1u << d;
+        if (drive_pins_[d] == Pm8058Gpio::PinDrive::kUnknown) unknown |= 1u << d;
+    }
+    const uint16_t to_low     = pressed_.Pressed(low);
+    const uint16_t to_high    = pressed_.Pressed(high);
+    const uint16_t to_unknown = pressed_.Pressed(unknown);
+    auto& irq = emu_.Get<Pm8058Irq>();
+    for (uint32_t s = 0; s < kMaxSense; ++s) {
+        irq.PublishSourceLevel(Pm8058Gpio::kFirstIrq + s, SenseLevel(s, to_low, to_high, to_unknown));
+    }
+}
+
+std::optional<bool> Pm8058Keypad::SenseLevel(uint32_t sense, uint16_t to_low, uint16_t to_high,
+                                             uint16_t to_unknown) const {
+    const uint16_t bit  = (uint16_t)(1u << sense);
+    const auto     pin  = sense_pins_[sense];
+    const bool     low  = (to_low & bit) != 0u;
+    const bool     high = (to_high & bit) != 0u;
+    if (pin == Pm8058Gpio::PinInput::kUnknown || (to_unknown & bit) != 0u || (low && high)) {
+        return std::nullopt;
+    }
+    bool level = false;
+    if (high) {
+        level = true;
+    } else if (!low) {
+        if (pin == Pm8058Gpio::PinInput::kFloating) return std::nullopt;
+        level = pin == Pm8058Gpio::PinInput::kPullUp;
+    }
+    return level != sense_inverted_[sense];
 }
 
 void Pm8058Keypad::ReleaseHeldKeys() {
@@ -124,6 +178,10 @@ void Pm8058Keypad::WriteReg(uint16_t reg, uint8_t value) {
     case kRegCtrl: {
         const bool was_enabled = (ctrl_ & kCtrlEnable) != 0u;
         ctrl_ = (uint8_t)(value & (uint8_t)~kCtrlEventMask);
+        if (was_enabled != ((ctrl_ & kCtrlEnable) != 0u)) {
+            LOG(Periph, "[PM8058] keypad control 0x%02X, scan %s\n", value,
+                was_enabled ? "off" : "on");
+        }
         if (!was_enabled && (ctrl_ & kCtrlEnable) != 0u &&
             (new_index_ != 0u || old_index_ != 0u)) {
             emu_.Get<Fatal>().Die(
@@ -132,6 +190,7 @@ void Pm8058Keypad::WriteReg(uint16_t reg, uint8_t value) {
                 "enable edge does to the read pointer",
                 value, new_index_, old_index_);
         }
+        if (!was_enabled && (ctrl_ & kCtrlEnable) != 0u && ScanChanged()) CaptureScan();
         return;
     }
     case kRegScan:
@@ -162,10 +221,22 @@ void Pm8058Keypad::SetKeyPressed(uint32_t drive, uint32_t sense, bool pressed) {
     if (!pressed_.Set(drive * KeyMatrixCells<kMaxDrive>::kColumns + sense, pressed)) return;
 
     CaptureScan();
+    PublishSenseLevels();
+}
+
+bool Pm8058Keypad::ScanChanged() const {
+    for (uint32_t i = 0; i < kMaxDrive; ++i) {
+        if (static_cast<uint8_t>(~pressed_.Line(i)) != latched_new_[i]) return true;
+    }
+    return false;
 }
 
 void Pm8058Keypad::CaptureScan() {
-    if ((ctrl_ & kCtrlEnable) == 0u) return;
+    if ((ctrl_ & kCtrlEnable) == 0u) {
+        LOG(Periph, "[PM8058] keypad key change with the scan off, control 0x%02X\n",
+            ctrl_);
+        return;
+    }
 
     for (uint32_t i = 0; i < kMaxDrive; ++i) {
         latched_old_[i] = latched_new_[i];

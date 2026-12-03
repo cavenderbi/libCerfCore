@@ -105,9 +105,10 @@ uint8_t Pm8058Irq::ReadItStatus() const {
 
 uint8_t Pm8058Irq::ReadRtStatus() const {
     std::lock_guard<std::mutex> lk(mtx_);
-    if (unmodeled_[blk_sel_] != 0u) {
+    const uint8_t unknown = (uint8_t)(unmodeled_[blk_sel_] | levelless_[blk_sel_]);
+    if (unknown != 0u) {
         uint32_t bit = 0;
-        while ((unmodeled_[blk_sel_] & (1u << bit)) == 0u) ++bit;
+        while ((unknown & (1u << bit)) == 0u) ++bit;
         emu_.Get<Fatal>().Die(
             "pm8058 irq: RT status read of block %u, which holds unmodeled "
             "source %u", blk_sel_, blk_sel_ * kIrqsPerBlock + bit);
@@ -135,12 +136,39 @@ uint8_t Pm8058Irq::ReadConfig() const {
 
 void Pm8058Irq::SetSourceLevel(uint32_t irq, bool high) {
     std::lock_guard<std::mutex> lk(mtx_);
+    CheckSource(irq);
+    SetSourceLevelLocked(irq, high);
+}
+
+void Pm8058Irq::PublishSourceLevel(uint32_t irq, std::optional<bool> high) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    CheckSource(irq);
+    const uint32_t block = irq / kIrqsPerBlock;
+    const uint32_t bit   = irq % kIrqsPerBlock;
+    const uint8_t  mask  = (uint8_t)(1u << bit);
+    if (high) {
+        levelless_[block] &= (uint8_t)~mask;
+        SetSourceLevelLocked(irq, *high);
+        return;
+    }
+    levelless_[block] |= mask;
+    rt_[block] &= (uint8_t)~mask;
+    if (!LevelAdmits(block, bit, cfg_[block][bit])) {
+        emu_.Get<Fatal>().Die(
+            "pm8058 irq: source %u has no modeled level while its interrupt "
+            "is unmasked (config 0x%02X)", irq, cfg_[block][bit]);
+    }
+}
+
+void Pm8058Irq::CheckSource(uint32_t irq) const {
     if (irq >= kIrqs) {
         emu_.Get<Fatal>().Die(
             "pm8058 irq: source %u is outside the %u interrupts the part has",
             irq, kIrqs);
     }
+}
 
+void Pm8058Irq::SetSourceLevelLocked(uint32_t irq, bool high) {
     const uint32_t block = irq / kIrqsPerBlock;
     const uint32_t bit   = irq % kIrqsPerBlock;
     const uint8_t  mask  = (uint8_t)(1u << bit);
@@ -190,6 +218,10 @@ bool Pm8058Irq::GuardAdmits(uint32_t block, uint32_t bit, uint8_t cfg) const {
     return (cfg & kCfgRetained) == kCfgRisingEdge;
 }
 
+bool Pm8058Irq::LevelAdmits(uint32_t block, uint32_t bit, uint8_t cfg) const {
+    return (cfg & kCfgMasked) == kCfgMasked || (levelless_[block] & (1u << bit)) == 0u;
+}
+
 void Pm8058Irq::RepublishOutput() {
     std::lock_guard<std::mutex> lk(mtx_);
     Republish();
@@ -223,7 +255,7 @@ void Pm8058Irq::WriteConfig(uint8_t value) {
 
     const uint32_t bit = (value >> kConfigBitShift) & kConfigBitMask;
     const uint8_t  cfg = (uint8_t)(value & kConfigCfgMask);
-    if (!GuardAdmits(blk_sel_, bit, cfg)) {
+    if (!GuardAdmits(blk_sel_, bit, cfg) || !LevelAdmits(blk_sel_, bit, cfg)) {
         emu_.Get<Fatal>().Die(
             "pm8058 irq: config write 0x%02X for guarded source %u", value,
             blk_sel_ * kIrqsPerBlock + bit);
