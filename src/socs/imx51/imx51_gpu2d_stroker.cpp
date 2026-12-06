@@ -276,9 +276,9 @@ void Imx51Gpu2dStroker::Stroke(const Gpu2dFillTarget& t, float radius_raw,
         }
         const uint32_t nseg = (m == 1u) ? 0u : (sub_closed ? m : m - 1u);
         for (uint32_t i = 0; i < nseg; ++i) {
-            const uint32_t a = i, b = (i + 1u == m) ? 0u : i + 1u;
-            float ax = p[a * 2u], ay = p[a * 2u + 1u];
-            float bx = p[b * 2u], by = p[b * 2u + 1u];
+            const uint32_t from = i, to = (i + 1u == m) ? 0u : i + 1u;
+            float ax = p[from * 2u], ay = p[from * 2u + 1u];
+            float bx = p[to * 2u], by = p[to * 2u + 1u];
             const float dx = bx - ax, dy = by - ay;
             const float len = std::sqrt(dx * dx + dy * dy);
             if (len < 1e-6f) continue;
@@ -302,12 +302,12 @@ void Imx51Gpu2dStroker::Stroke(const Gpu2dFillTarget& t, float radius_raw,
 
     /* Normalize every contour to one winding so nonzero-inside unions overlaps
        (a piece wound the other way would subtract instead). */
-    for (auto& c : contours)
-        if (SignedArea2(c) < 0.0f) {
-            const size_t m = c.size() / 2u;
+    for (auto& contour : contours)
+        if (SignedArea2(contour) < 0.0f) {
+            const size_t m = contour.size() / 2u;
             for (size_t i = 0; i < m / 2u; ++i) {
-                std::swap(c[i * 2u], c[(m - 1u - i) * 2u]);
-                std::swap(c[i * 2u + 1u], c[(m - 1u - i) * 2u + 1u]);
+                std::swap(contour[i * 2u], contour[(m - 1u - i) * 2u]);
+                std::swap(contour[i * 2u + 1u], contour[(m - 1u - i) * 2u + 1u]);
             }
         }
 
