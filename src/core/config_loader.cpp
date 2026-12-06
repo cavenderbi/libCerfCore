@@ -316,8 +316,6 @@ void ConfigLoader::LoadInto(DeviceConfig& config) {
             config.rom_primary = v;
         } else if (strcmp(a, kArgGuestAdditions) == 0) {
             config.guest_additions = true;
-        } else if (ReadCliOption(a, kArgGaColorScheme, v)) {
-            live.guest_additions_color_scheme = v;
         } else if (ReadCliOption(a, kArgGaFontSize, v)) {
             live.guest_additions_font_size     = (int32_t)atoi(v);
             live.guest_additions_font_size_set = true;
