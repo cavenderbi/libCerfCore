@@ -1,6 +1,7 @@
 #include "casio_jx670_keys.h"
 
 #include <cerfcore/state/state_stream.h>
+#include "../casio_key_word.h"
 
 #include <utility>
 
@@ -24,10 +25,13 @@ bool IsCfg(uint32_t off) {
 
 }
 
-void CasioJx670Keys::Init(std::function<void()> on_status_change,
-                          std::function<void(bool)> on_power_line) {
+void CasioJx670Keys::Init(CasioKeyWord& word, std::function<void()> on_status_change) {
+    word_             = &word;
     on_status_change_ = std::move(on_status_change);
-    on_power_line_    = std::move(on_power_line);
+    word.RegisterPressListener([this](uint16_t pressed) {
+        LatchWake(pressed);
+        on_status_change_();
+    });
 }
 
 void CasioJx670Keys::PowerOnRegisters() {
@@ -44,7 +48,7 @@ bool CasioJx670Keys::TryReadHalf(uint32_t off, uint16_t& out) const {
     switch (off) {
         case kOffEnable:    out = enable_.load(std::memory_order_acquire); return true;
         case kOffWakeLatch: out = latch_.load(std::memory_order_acquire);  return true;
-        case kOffHeld:      out = held_.load(std::memory_order_acquire);   return true;
+        case kOffHeld:      out = word_->Held();                           return true;
         default:            return false;
     }
 }
@@ -67,24 +71,12 @@ bool CasioJx670Keys::TryWriteHalf(uint32_t off, uint16_t value) {
     return true;
 }
 
-void CasioJx670Keys::SetHeld(uint16_t bits, bool down) {
-    if (down) {
-        const uint16_t pressed = static_cast<uint16_t>(bits & ~held_.fetch_or(bits, std::memory_order_acq_rel));
-        LatchWake(pressed);
-    } else {
-        held_.fetch_and(static_cast<uint16_t>(~bits), std::memory_order_acq_rel);
-    }
-    on_status_change_();
-    PublishPowerLine();
-}
-
 void CasioJx670Keys::LatchWake(uint16_t bits) {
     latch_.fetch_or(static_cast<uint16_t>(bits & ArmedMask()), std::memory_order_acq_rel);
 }
 
 bool CasioJx670Keys::IrqPending() const {
-    return (held_.load(std::memory_order_acquire) & enable_.load(std::memory_order_acquire) &
-            kButtonMask) != 0u;
+    return (word_->Held() & enable_.load(std::memory_order_acquire) & kButtonMask) != 0u;
 }
 
 uint16_t CasioJx670Keys::ArmedMask() const {
@@ -94,13 +86,6 @@ uint16_t CasioJx670Keys::ArmedMask() const {
             mask = static_cast<uint16_t>(mask | (1u << bit));
     }
     return mask;
-}
-
-void CasioJx670Keys::PublishPowerLine() {
-    const bool line = (held_.load(std::memory_order_acquire) & kPowerButton) != 0u;
-    if (line == power_line_) return;
-    power_line_ = line;
-    on_power_line_(line);
 }
 
 void CasioJx670Keys::SaveState(StateWriter& w) const {
@@ -119,8 +104,6 @@ void CasioJx670Keys::RestoreState(StateReader& r) {
         r.Read("key_cfg", v);
         c.store(v, std::memory_order_release);
     }
-    held_.store(0, std::memory_order_release);
-    power_line_ = false;
 }
 
 }

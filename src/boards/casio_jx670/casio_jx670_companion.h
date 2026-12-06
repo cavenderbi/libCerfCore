@@ -44,7 +44,6 @@ public:
 
     void SetTouchPen(bool down, int x, int y) { touch_.SetPen(down, x, y); }
     void TouchCaptureLost() { touch_.OnCaptureLost(); }
-    void SetButtons(uint16_t bits, bool down) { keys_.SetHeld(bits, down); }
 
     bool IsDisplayEnabled() const { return display_.IsDisplayEnabled(); }
     uint32_t GuestW()      const { return display_.GuestW(); }

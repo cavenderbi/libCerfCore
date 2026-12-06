@@ -46,10 +46,7 @@ constexpr Vr41xxPmuModel kModel = {
     0x0008u,   /* PMUINTREG D3 RSTSW  */
     0x0010u,   /* PMUINTREG D4 RTCRST */
     0u,
-    /* PMUCNTREG D6:4 and D0 "Reserved. Write 0." (VR4131 UM 12.2.2 p228); D1 "Write 1" is stored
-       0 by casio_cassiopeia_em500_ppc2000 nk_main_kernel.exe sub_9F03BFAC @0x9F03BFBC. */
     0x0071u,
-    0x0000u,
     0xFFFFu,
     0u,
     true,

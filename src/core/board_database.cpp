@@ -260,6 +260,12 @@ void BoardDatabase::OnReady() {
         for (std::string& note : b.value(kNotes, std::vector<std::string>())) row.notes.push_back(std::move(note));
         MergeBoardConfig(family, row.config);
         MergeBoardConfig(b, row.config);
+        for (DbBoardConfigSetting& s : row.config) {
+            const DbBoardConfigParam* param = FindBoardConfigParam(s.param_id);
+            if (param->part_picker) continue;
+            s.values.clear();
+            for (const ConfigEnumValue& e : param->enum_values) s.values.push_back(e.id);
+        }
         std::ranges::sort(row.config, {}, [this](const DbBoardConfigSetting& s) { return FindBoardConfigParam(s.param_id); });
         for (size_t i = 0; i < parts.size(); ++i)
             if (ConnectsTo(parts[i], row)) row.connected_parts.push_back(&parts_[i]);

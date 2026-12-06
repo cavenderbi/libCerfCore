@@ -59,7 +59,6 @@ struct Vr41xxPmuModel {
     uint16_t int_cold_cause = 0;
     uint16_t int_power_wake = 0;
     uint16_t cnt_write_zero = 0;
-    uint16_t cnt_write_one  = 0;
     /* VR4131 UM 12.2.1 p225, PMUINTREG "After reset", Note 1: "Holds the value before
        reset." */
     uint16_t int_held_on_reset  = 0xFFFFu;
@@ -243,10 +242,9 @@ public:
                 return;
             }
             case kOffCntReg:
-                if ((value & M.cnt_write_zero) != 0u ||
-                    (value & M.cnt_write_one) != M.cnt_write_one) {
+                if ((value & M.cnt_write_zero) != 0u) {
                     emu_.Get<Fatal>().Die("Vr41xxPmu: PMUCNTREG write 0x%04X breaks the "
-                                          "write-0 / write-1 rule of its reserved bits", value);
+                                          "write-0 rule of its reserved bits", value);
                 }
                 cntreg_.store(static_cast<uint16_t>((value & M.cnt_writable) | M.cnt_fixed_read),
                               std::memory_order_release);

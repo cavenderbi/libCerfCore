@@ -8,7 +8,7 @@
 #include <cerfcore/core/log.h>
 #include "../../peripherals/peripheral_dispatcher.h"
 #include "../../socs/vr41xx/vr41xx_giu.h"
-#include "../../socs/vr41xx/vr41xx_pmu.h"
+#include "../casio_key_word.h"
 #include <cerfcore/host/guest_deep_sleep.h>
 #include <cerfcore/socs/guest_cpu_reset.h>
 #include <cerfcore/state/state_stream.h>
@@ -136,10 +136,9 @@ void CasioJx670Companion::OnReady() {
     display_.Init(emu_);
     modem_ = &emu_.Get<CasioJx670Modem>();
     touch_.Init(emu_, [this] { UpdateIrqLine(); });
-    keys_.Init([this] { UpdateIrqLine(); },
-               [this](bool high) { emu_.Get<Vr41xxPmu>().SetPowerSwitch(high); });
+    keys_.Init(emu_.Get<CasioKeyWord>(), [this] { UpdateIrqLine(); });
     emu_.Get<GuestDeepSleep>().RegisterUserWakeInput(
-        [this] { keys_.LatchWake(CasioJx670Keys::kPowerButton); });
+        [this] { keys_.LatchWake(CasioKeyWord::kPowerButton); });
     emu_.Get<GuestCpuReset>().RegisterResetListener([this](ResetLineKind) {
         PowerOnRegisters();
         display_.PowerOnRegisters();

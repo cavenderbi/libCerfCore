@@ -10,6 +10,8 @@
     { "part_id": "casio_cassiopeia_a10_ram_6mb" },
     { "part_id": "casio_cassiopeia_a10_ram_7mb" },
     { "part_id": "casio_cassiopeia_a10_ram_8mb" },
+    { "part_id": "casio_jx530_ram_16mb" },
+    { "part_id": "casio_jx530_ram_32mb" },
     { "part_id": "casio_jx670_ram_16mb" },
     { "part_id": "casio_jx670_ram_32mb" },
     { "part_id": "casio_tomcat_ram_16mb" },

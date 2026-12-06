@@ -134,9 +134,6 @@ public:
             ((value ^ StoredReg(kIdxCnt1)) & (kCnt1Rom64 | kCnt1Rd64d)) != 0u) {
             HaltUnsupportedAccess("BCUCNTREG1 WriteHalf changes ROM64 or RD64D", addr, value);
         }
-        if (off == kOffRamSize && (StoredReg(kIdxCnt1) & kCnt1Rd64d) == 0u) {
-            HaltUnsupportedAccess("RAMSIZEREG WriteHalf with RD64D = 0", addr, value);
-        }
         Vr41xxBcuBase::WriteHalf(addr, value);
         if (off == kOffCnt1 || off == kOffRamSize || off == kOffCnt3) CheckDecode();
         if (off == kOffCnt3) ApplyExpansionAccess();

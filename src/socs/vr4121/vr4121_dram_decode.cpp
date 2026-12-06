@@ -53,20 +53,25 @@ void Vr4121DramDecode::OnReady() {
     if (!wiring) return;
 
     const auto regions = emu_.Get<PageTableBuilder>().CachedDramRegions();
-    size_t k = 0;
+    size_t   k    = 0;
+    uint32_t used = 0;
     for (uint32_t bank = 0; bank < kBanks; ++bank) {
         const uint32_t bytes = wiring->bank_chip_bytes[bank];
         if (bytes == 0u) continue;
-        if (k >= regions.size() || regions[k].size != bytes) {
+        if (k >= regions.size() || regions[k].size - used < bytes) {
             emu_.Get<Fatal>().Die("Vr4121DramDecode: bank %u chip 0x%X has no matching "
                                   "cached DRAM region", bank, bytes);
         }
-        chips_.push_back({ bank, regions[k].pa_base, bytes });
-        ++k;
+        chips_.push_back({ bank, regions[k].pa_base + used, bytes });
+        used += bytes;
+        if (used == regions[k].size) {
+            ++k;
+            used = 0u;
+        }
     }
-    if (k != regions.size()) {
-        emu_.Get<Fatal>().Die("Vr4121DramDecode: %zu cached DRAM regions, %zu populated "
-                              "banks", regions.size(), k);
+    if (k != regions.size() || used != 0u) {
+        emu_.Get<Fatal>().Die("Vr4121DramDecode: %zu cached DRAM regions, %zu filled by "
+                              "the populated banks", regions.size(), k);
     }
 }
 
