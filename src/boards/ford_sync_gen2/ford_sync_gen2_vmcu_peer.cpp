@@ -276,14 +276,27 @@ void FordSyncGen2VmcuPeer::SendOnCid(uint8_t cid, uint8_t& seq, const uint8_t* b
 }
 
 
-void FordSyncGen2VmcuPeer::InjectReliable(uint8_t cid, uint8_t seq,
-                                       const uint8_t* payload, std::size_t len) {
+void FordSyncGen2VmcuPeer::InjectReliableNow(uint8_t cid, uint8_t seq,
+                                             const uint8_t* payload, std::size_t len) {
     std::vector<uint8_t> pkt;
     pkt.push_back(static_cast<uint8_t>((cid << 2) | 0x00u));
     pkt.push_back(static_cast<uint8_t>(seq << 1));
     pkt.insert(pkt.end(), payload, payload + len);
     const auto f = EncodeFrame(pkt.data(), pkt.size());
     uart_->InjectRx(f.data(), f.size());
+}
+
+void FordSyncGen2VmcuPeer::InjectReliable(uint8_t cid, uint8_t seq,
+                                       const uint8_t* payload, std::size_t len) {
+    if (cid == kIlpCid) {
+        if (ilp_in_flight_) {
+            ilp_tx_queue_.push_back({seq, {payload, payload + len}});
+            return;
+        }
+        ilp_in_flight_ = true;
+        ilp_expected_ack_ = static_cast<uint8_t>((seq + 1u) & 0x7Fu);
+    }
+    InjectReliableNow(cid, seq, payload, len);
 }
 
 void FordSyncGen2VmcuPeer::ResetLink() {
@@ -293,6 +306,9 @@ void FordSyncGen2VmcuPeer::ResetLink() {
     pm_tx_seq_ = 0u;
     inbound_tx_seq_ = 0u;
     pm_state_pushed_ = false;
+    ilp_tx_queue_.clear();
+    ilp_in_flight_ = false;
+    ilp_expected_ack_ = 0u;
     emu_.Get<FordSyncGen2IlpChannel>().OnLinkReset();
     emu_.Get<FordSyncGen2VmcuDiagChannel>().OnLinkReset();
 }
@@ -360,6 +376,18 @@ void FordSyncGen2VmcuPeer::OnGuestTx(uint8_t byte) {
             const std::size_t n = Deframe(tx_frame_, dec);
             if (n >= 3 && dec[0] == 0x01u && dec[1] == 0x00u) {
                 OnHeadMessage(dec[2]);  /* LINK packet (Cid 0): data[0] = msg type */
+            } else if (n >= 4 && (dec[0] >> 2) == kIlpCid && (dec[0] & 3u) == 2u) {
+                const uint8_t ack_seq = static_cast<uint8_t>(dec[1] >> 1);
+                if (ilp_in_flight_ && ack_seq == ilp_expected_ack_) {
+                    ilp_in_flight_ = false;
+                    if (!ilp_tx_queue_.empty()) {
+                        auto next = std::move(ilp_tx_queue_.front());
+                        ilp_tx_queue_.pop_front();
+                        ilp_in_flight_ = true;
+                        ilp_expected_ack_ = static_cast<uint8_t>((next.seq + 1u) & 0x7Fu);
+                        InjectReliableNow(kIlpCid, next.seq, next.payload.data(), next.payload.size());
+                    }
+                }
             } else if (n >= 2 && (dec[0] >> 2) == kWdgCid && (dec[0] & 3u) == 1u) {
                 OnHeadData(kWdgCid, static_cast<uint8_t>(dec[1] >> 1), false);
                 emu_.Get<FordSyncGen2IlpChannel>().OnWatchdogPet();

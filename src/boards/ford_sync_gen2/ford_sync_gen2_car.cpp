@@ -3,6 +3,7 @@
 #include <cerfcore/boards/board_context.h>
 #include "ford_sync_gen2_ambient_temperature.h"
 #include "ford_sync_gen2_family_id.h"
+#include "ford_sync_gen2_transmission.h"
 #include <cerfcore/core/cerf_emulator.h>
 #include <cerfcore/host/machine_object_tree.h>
 
@@ -25,6 +26,7 @@ public:
         auto& tree = emu_.Get<MachineObjectTree>();
         tree.Add(this);
         tree.Add(&emu_.Get<FordSyncGen2AmbientTemperature>(), this);
+        tree.Add(&emu_.Get<FordSyncGen2Transmission>(), this);
     }
 
     std::string       ObjectId() const override { return "car"; }

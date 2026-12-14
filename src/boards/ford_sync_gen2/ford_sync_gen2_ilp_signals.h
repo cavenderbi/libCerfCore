@@ -25,7 +25,8 @@ public:
                                 std::vector<uint8_t>& pkt);
     void        RepublishComposites();
     std::size_t AppendBatchedIndication(uint32_t* sigids, std::size_t n,
-                                        std::vector<uint8_t>& pkt);
+                                        std::vector<uint8_t>& pkt,
+                                        std::vector<uint16_t>* extra_tids = nullptr);
 
     std::size_t GroundedSignalCount() const;
     uint32_t    GroundedSignalIdAt(std::size_t i) const;
@@ -54,7 +55,7 @@ public:
     void    SetReportedValue(uint32_t sigid, uint64_t value);
     void    ClearReportedValue(uint32_t sigid);
 
-    static constexpr std::size_t kSignalCount = 352u;
+    static constexpr std::size_t kSignalCount = 356u;
 
 private:
     unsigned CompositeGroup(uint32_t sigid) const;

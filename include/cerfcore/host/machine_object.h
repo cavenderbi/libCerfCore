@@ -36,6 +36,7 @@ enum class MachineObjectKind : uint8_t {
     kUsbPort,
     kAudioJack,
     kDockConnector,
+    kTransmission,
 };
 
 struct ObjectIdentity {

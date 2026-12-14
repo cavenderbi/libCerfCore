@@ -142,7 +142,8 @@ void FordSyncGen2IlpChannel::HandleInbound(const uint8_t* data, std::size_t n) {
     auto& signals = emu_.Get<FordSyncGen2IlpSignals>();
     Refresh();
     /* EA5T-14D544-BA.sec, ipc_ilprot.dll sub_C08D9A10, sub_C08D9468, sub_C08DCFEC. */
-    if (data[1] != 0 || (data[0] == 5 ? n != 0x1A :
+    const bool valid_d1 = (data[0] == 6) ? (data[1] == 0 || data[1] == 5) : (data[1] == 0);
+    if (!valid_d1 || (data[0] == 5 ? n != 0x1A :
         n < 6 || n != 6u + 4u * U16(data, 4))) {
         ++malformed_; Complete(data[0], tid, false); return;
     }
@@ -191,9 +192,15 @@ void FordSyncGen2IlpChannel::PublishPending(bool cyclic) {
     }
     for (;;) {
         std::vector<uint8_t> body;
+        std::vector<uint16_t> extra_tids;
         std::vector<uint32_t> before(changed, changed + count);
-        if (signals.AppendBatchedIndication(changed, count, body) == 0) break;
+        if (signals.AppendBatchedIndication(changed, count, body, &extra_tids) == 0) break;
         Send(body.data(), body.size());
+        for (uint16_t etid : extra_tids) {
+            body[2] = static_cast<uint8_t>(etid & 0xFFu);
+            body[3] = static_cast<uint8_t>(etid >> 8);
+            Send(body.data(), body.size());
+        }
         for (std::size_t i = 0; i < count; ++i)
             if (before[i] != FordSyncGen2IlpSignals::kTakenSignal && changed[i] == FordSyncGen2IlpSignals::kTakenSignal)
                 signals.MarkPublished(before[i]);

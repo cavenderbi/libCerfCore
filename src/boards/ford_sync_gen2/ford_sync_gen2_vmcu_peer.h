@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <vector>
 
 namespace cerfcore {
@@ -119,6 +120,16 @@ private:
     uint8_t   inbound_tx_seq_ = 0u;
     uint8_t   pm_tx_seq_ = 0u;
     bool      pm_state_pushed_ = false;
+
+    struct QueuedIlpFrame {
+        uint8_t              seq = 0u;
+        std::vector<uint8_t> payload;
+    };
+    std::deque<QueuedIlpFrame> ilp_tx_queue_;
+    bool                       ilp_in_flight_ = false;
+    uint8_t                    ilp_expected_ack_ = 0u;
+
+    void InjectReliableNow(uint8_t cid, uint8_t seq, const uint8_t* payload, std::size_t len);
 
     /* Guest TX bytes between FLAG (0x00) delimiters; deframed on each FLAG to
        read the message type (LINK_SETUP 0x01 / LINK_RESPONSE 0x81). A valid IPC

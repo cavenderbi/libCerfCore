@@ -203,6 +203,27 @@ bool FordSyncGen2IlpSignals::AppendSignalIndication(uint32_t sigid, std::size_t 
        filter+0x34; a wrong TID is dropped silently unless ctx+0x744 (registry
        "VMCUSingleFilter") is set. sub_C08DC334 routes only above length 10. */
     const uint16_t tid = sub_tids_[idx][sub];
+    const unsigned group = CompositeGroup(sigid);
+    std::vector<uint8_t> body;
+    std::size_t used = 6u;
+    uint16_t emitted = 0u;
+    auto appendEntry = [&](std::size_t slot) {
+        const std::size_t width = WireWidth(kGroundedSignals[slot].bits);
+        if (used + 4u + width > kMaxReplyPayload) return false;
+        Append32(body, kGroundedSignals[slot].sigid);
+        AppendN(body, reported_[slot].load(std::memory_order_relaxed), width);
+        used += 4u + width;
+        ++emitted;
+        return true;
+    };
+    appendEntry(idx);
+    if (group != 0u) {
+        for (std::size_t j = 0; j < kSignalCount; ++j) {
+            if (j == idx || CompositeGroup(kGroundedSignals[j].sigid) != group) continue;
+            if (!reporting_[j].load(std::memory_order_acquire)) continue;
+            if (!appendEntry(j)) break;
+        }
+    }
     pkt.push_back(0x0Au);
     /* StatusCode: ford_sync_2 ipc_ilprot.dll sub_C08DD3FC maps 0x00 / 0x81 / 0x82 to 2,
        0x20 to 0 and 0x88 to 1 in field +4 of the 24-byte record sub_C08DAF58 queues;
@@ -210,10 +231,8 @@ bool FordSyncGen2IlpSignals::AppendSignalIndication(uint32_t sigid, std::size_t 
        consumes a record only when field +4 is 2, 3 or 4. */
     pkt.push_back(0x00u);
     Append16(pkt, tid);
-    Append16(pkt, 1u);
-    Append32(pkt, sigid);
-    AppendN(pkt, reported_[idx].load(std::memory_order_relaxed),
-            WireWidth(kGroundedSignals[idx].bits));
+    Append16(pkt, emitted);
+    pkt.insert(pkt.end(), body.begin(), body.end());
     return true;
 }
 
@@ -272,9 +291,19 @@ void FordSyncGen2IlpSignals::RepublishComposites() {
 /* ford_sync_2 ipc_ilprot.dll sub_C08DD3FC reads NumSignals at bytes [4..5].
    sub_C08DB2BC permits per-entry TIDs to differ when registry VMCUSingleFilter is set. */
 std::size_t FordSyncGen2IlpSignals::AppendBatchedIndication(uint32_t* sigids, std::size_t n,
-                                                          std::vector<uint8_t>& pkt) {
+                                                          std::vector<uint8_t>& pkt,
+                                                          std::vector<uint16_t>* extra_tids) {
+    auto findGroupTid = [&](unsigned grp) -> uint16_t {
+        if (grp == 0u) return 0u;
+        for (std::size_t j = 0; j < kSignalCount; ++j) {
+            if (CompositeGroup(kGroundedSignals[j].sigid) == grp && !sub_tids_[j].empty())
+                return sub_tids_[j][0];
+        }
+        return 0u;
+    };
     std::size_t used = 6u, emitted = 0u;
     std::vector<uint8_t> body;
+    std::vector<std::size_t> emitted_slots;
     uint16_t tid   = 0u;
     unsigned group = 0u;
     for (std::size_t k = 0; k < n; ++k) {
@@ -282,20 +311,45 @@ std::size_t FordSyncGen2IlpSignals::AppendBatchedIndication(uint32_t* sigids, st
         const std::size_t idx = IndexOf(sigids[k]);
         if (idx == kSignalCount) continue;
         if (!reporting_[idx].load(std::memory_order_acquire)) continue;
-        if (sub_tids_[idx].empty()) continue;
+        const unsigned g = CompositeGroup(sigids[k]);
+        const uint16_t eff_tid = !sub_tids_[idx].empty() ? sub_tids_[idx][0] : findGroupTid(g);
+        if (sub_tids_[idx].empty() && eff_tid == 0u) continue;
+        if (emitted != 0u && g != group) continue;
         const std::size_t width = WireWidth(kGroundedSignals[idx].bits);
-        if (emitted != 0u && CompositeGroup(sigids[k]) != group) continue;
         if (used + 4u + width > kMaxReplyPayload) break;
         if (emitted == 0u) {
-            tid   = sub_tids_[idx][0];
-            group = CompositeGroup(sigids[k]);
+            tid   = eff_tid;
+            group = g;
         }
         const uint32_t sigid = sigids[k];
         sigids[k]            = kTakenSignal;
         Append32(body, sigid);
         AppendN(body, reported_[idx].load(std::memory_order_relaxed), width);
+        emitted_slots.push_back(idx);
         used += 4u + width;
         ++emitted;
+    }
+    if (emitted != 0u && group != 0u) {
+        for (std::size_t j = 0; j < kSignalCount; ++j) {
+            if (CompositeGroup(kGroundedSignals[j].sigid) != group) continue;
+            if (!reporting_[j].load(std::memory_order_acquire)) continue;
+            if (std::find(emitted_slots.begin(), emitted_slots.end(), j) != emitted_slots.end()) continue;
+            const std::size_t width = WireWidth(kGroundedSignals[j].bits);
+            if (used + 4u + width > kMaxReplyPayload) break;
+            Append32(body, kGroundedSignals[j].sigid);
+            AppendN(body, reported_[j].load(std::memory_order_relaxed), width);
+            used += 4u + width;
+            ++emitted;
+        }
+        if (extra_tids) {
+            for (std::size_t j = 0; j < kSignalCount; ++j) {
+                if (CompositeGroup(kGroundedSignals[j].sigid) != group) continue;
+                for (uint16_t t : sub_tids_[j]) {
+                    if (t != tid && std::find(extra_tids->begin(), extra_tids->end(), t) == extra_tids->end())
+                        extra_tids->push_back(t);
+                }
+            }
+        }
     }
     if (emitted == 0u) return 0u;
     pkt.push_back(0x0Au);
@@ -311,7 +365,19 @@ std::size_t FordSyncGen2IlpSignals::TakeChangedSignals(uint32_t* out, std::size_
     for (std::size_t i = 0; i < kSignalCount && n < max; ++i) {
         if (!pending_[i].load(std::memory_order_acquire)) continue;
         if (!reporting_[i].load(std::memory_order_acquire)) continue;
-        if (sub_tids_[i].empty()) continue;
+        bool subscribed = !sub_tids_[i].empty();
+        if (!subscribed) {
+            const unsigned grp = CompositeGroup(kGroundedSignals[i].sigid);
+            if (grp != 0u) {
+                for (std::size_t j = 0; j < kSignalCount; ++j) {
+                    if (CompositeGroup(kGroundedSignals[j].sigid) == grp && !sub_tids_[j].empty()) {
+                        subscribed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!subscribed) continue;
         out[n++] = kGroundedSignals[i].sigid;
     }
     return n;

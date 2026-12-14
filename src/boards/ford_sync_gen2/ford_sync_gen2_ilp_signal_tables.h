@@ -122,7 +122,11 @@ constexpr GroundedSignal kGroundedSignals[] = {
        section 3 @ 0x21C, section 5 @ 0x630 - width = (descriptor u32 >> 26) + 1,
        calibrated against the entries above. */
     {0x02000000u, 4u},
+    {0x02000001u, 1u},  /* SyncGen2.bcf: PwM valid (VNIGeneralSvc 0xC158F874 == 1) */
+    {0x02000002u, 2u},  /* SyncGen2.bcf: PwM QF (VNIGeneralSvc 0xC158F874 == 3) */
+    {0x02000003u, 5u},  /* SyncGen2.bcf: VehiclePower.PowerMode (6=Run, EVM_VEHPOWER_POWERMODE) */
     {0x02000043u, 2u},
+    {0x02000048u, 4u},  /* VNIGeneralSvc.dll CPRNDL (0xC1588694), 4-bit PRNDL */
     {0x0200004Bu, 2u},
     {0x02000059u, 2u},
     {0x0200005Au, 1u},
